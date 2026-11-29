@@ -83,8 +83,7 @@ class EviPlaybackService : MediaSessionService() {
 
         val mediaSourceFactory = EviMediaSourceSupport.buildMediaSourceFactory(
             context = this,
-            streamingHttpClient = container.streamingHttpClient,
-            streamCache = container.streamCache
+            streamingHttpClient = container.streamingHttpClient
         )
 
         val audioAttributes = AudioAttributes.Builder()
@@ -178,6 +177,7 @@ class EviPlaybackService : MediaSessionService() {
         mediaSession?.release()
         mediaSession = null
         exoPlayer.release()
+        EviMediaSourceSupport.clearAllTransientCaches()
         super.onDestroy()
     }
 
@@ -586,9 +586,7 @@ class EviPlaybackService : MediaSessionService() {
                 if (isRemote && !cacheKey.isNullOrBlank() && expectedMs >= 15_000L &&
                     oldPosition.positionMs in 1L until (expectedMs * 0.65).toLong()
                 ) {
-                    serviceScope.launch(Dispatchers.IO) {
-                        runCatching { container.streamCache.removeResource(cacheKey) }
-                    }
+                    EviMediaSourceSupport.evictMemoryCache(cacheKey)
                 }
             }
         }
@@ -690,11 +688,9 @@ class EviPlaybackService : MediaSessionService() {
                 }
             }
 
-            // 2. Evict any corrupted/partial cache spans for the failing remote stream off the main thread
+            // 2. Evict any corrupted/partial in-memory cache spans for the failing remote stream
             currentItem?.localConfiguration?.customCacheKey?.let { key ->
-                serviceScope.launch(Dispatchers.IO) {
-                    runCatching { container.streamCache.removeResource(key) }
-                }
+                EviMediaSourceSupport.evictMemoryCache(key)
             }
 
             val isNetworkOrIo = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||

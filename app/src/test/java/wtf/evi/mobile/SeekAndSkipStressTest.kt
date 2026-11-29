@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -15,6 +16,8 @@ import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaController
+import androidx.media3.session.MediaSession
 import androidx.media3.test.utils.FakeClock
 import androidx.media3.test.utils.TestExoPlayerBuilder
 import androidx.test.core.app.ApplicationProvider
@@ -40,6 +43,8 @@ import org.robolectric.annotation.Config
 import wtf.evi.mobile.player.EviMediaSourceSupport
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.ByteBuffer
+import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -59,7 +64,7 @@ class SeekAndSkipStressTest {
 
     @Before
     fun setUp() {
-        EviMediaSourceSupport.clearRedirectCache()
+        EviMediaSourceSupport.clearAllTransientCaches()
         context = ApplicationProvider.getApplicationContext()
         cacheDir = File(context.cacheDir, "seek_stress_${System.nanoTime()}").apply { mkdirs() }
         streamCache = SimpleCache(
@@ -85,7 +90,7 @@ class SeekAndSkipStressTest {
 
     @After
     fun tearDown() {
-        EviMediaSourceSupport.clearRedirectCache()
+        EviMediaSourceSupport.clearAllTransientCaches()
         runCatching { streamCache.release() }
         runCatching { server.shutdown() }
         cacheDir.deleteRecursively()
@@ -202,7 +207,7 @@ class SeekAndSkipStressTest {
         server.start()
 
         for (kind in listOf("cbr_chunked", "vbr_chunked")) {
-            val clock = FakeClock(0L, true)
+            val clock = FakeClock(0L, false)
             val player = buildPlayer(clock)
             val item = makeItem(kind, server.url("/api/stream/$kind?quality=320&direct=1").toString(), 120.0)
             player.setMediaItems(listOf(item))
@@ -247,16 +252,19 @@ class SeekAndSkipStressTest {
     fun seekForwardAndBackward_onRangedVbrAndCbrMp3_accurateDurationAndInstantSeek() {
         val cbr120 = generateCbrMp3(120)
         val vbr120 = generateVbrMp3NoXing(120)
-        server.dispatcher = object : MockDispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse {
-                val data = if (request.path.orEmpty().contains("vbr")) vbr120 else cbr120
-                return rangeResponse(data, request.getHeader("Range"))
+            val seenReqs = Collections.synchronizedList(mutableListOf<String>())
+            server.dispatcher = object : MockDispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    seenReqs += "${request.path} Range=${request.getHeader("Range")}"
+                    val data = if (request.path.orEmpty().contains("vbr")) vbr120 else cbr120
+                    return rangeResponse(data, request.getHeader("Range"))
+                }
             }
-        }
-        server.start()
+            server.start()
 
-        for (kind in listOf("cbr_ranged", "vbr_ranged")) {
-            val clock = FakeClock(0L, true)
+            for (kind in listOf("cbr_ranged", "vbr_ranged")) {
+                seenReqs.clear()
+            val clock = FakeClock(0L, false)
             val player = buildPlayer(clock)
             val item = makeItem(kind, server.url("/api/stream/$kind?quality=320&direct=1").toString(), 120.0)
             player.setMediaItems(listOf(item))
@@ -268,14 +276,22 @@ class SeekAndSkipStressTest {
                 player.duration in 115_000L..125_000L)
 
             player.seekTo(75_000L)
-            assertTrue("$kind ready after seek(75s)", advanceUntil(clock) {
+            val ok75 = advanceUntil(clock) {
                 player.playbackState == Player.STATE_READY && player.currentPosition >= 70_000L
-            })
+            }
+            assertTrue(
+                "$kind ready after seek(75s) pos=${player.currentPosition} st=${player.playbackState} buf=${player.bufferedPosition} stack=${player.playerError?.cause?.stackTraceToString()} dur=${player.duration} reqs=$seenReqs",
+                ok75
+            )
 
             player.seekTo(20_000L)
-            assertTrue("$kind ready after seek(20s)", advanceUntil(clock) {
+            val ok20 = advanceUntil(clock) {
                 player.playbackState == Player.STATE_READY && player.currentPosition in 15_000L..30_000L
-            })
+            }
+            assertTrue(
+                "$kind ready after seek(20s) pos=${player.currentPosition} st=${player.playbackState} buf=${player.bufferedPosition} stack=${player.playerError?.cause?.stackTraceToString()} dur=${player.duration} reqs=$seenReqs",
+                ok20
+            )
             assertTrue("$kind duration remains ~120s (got ${player.duration})",
                 player.duration in 115_000L..125_000L)
             assertNull(player.playerError)
@@ -318,7 +334,7 @@ class SeekAndSkipStressTest {
             })
         }
 
-        val clock = FakeClock(0L, true)
+        val clock = FakeClock(0L, false)
         val player = buildPlayer(clock)
         val queue = (0 until 10).map { i ->
             makeItem("skip_$i", server.url("/api/stream/skip_$i?quality=320&direct=1").toString(), 45.0)
@@ -379,7 +395,7 @@ class SeekAndSkipStressTest {
         }
         server.start()
 
-        val clock = FakeClock(0L, true)
+        val clock = FakeClock(0L, false)
         val player = buildPlayer(clock)
         val item = makeItem("redir1", server.url("/api/stream/redir1?quality=320&direct=1").toString(), 90.0)
         player.setMediaItems(listOf(item))
@@ -405,6 +421,255 @@ class SeekAndSkipStressTest {
         // Disk cache must NEVER store the ephemeral 302 redirect URI
         val storedRedir = ContentMetadata.getRedirectedUri(streamCache.getContentMetadata("redir1_320"))
         assertNull("SimpleCache must not persist expiring exo_redir URI", storedRedir)
+        assertEquals(0, streamCache.getCachedSpans("redir1_320").size)
+        player.release()
+    }
+
+    private fun generateAdtsAac(durationSeconds: Int): ByteArray {
+        val frames = ((durationSeconds * 44100L) / 1024L).toInt().coerceAtLeast(1)
+        val frameLen = 372
+        val frame = ByteArray(frameLen).apply {
+            this[0] = 0xFF.toByte()
+            this[1] = 0xF1.toByte()
+            this[2] = 0x50.toByte()
+            this[3] = (0x80 or ((frameLen shr 11) and 0x03)).toByte()
+            this[4] = ((frameLen shr 3) and 0xFF).toByte()
+            this[5] = (((frameLen and 0x07) shl 5) or 0x1F).toByte()
+            this[6] = 0xFC.toByte()
+        }
+        val out = ByteArrayOutputStream(frames * frameLen)
+        repeat(frames) { out.write(frame) }
+        return out.toByteArray()
+    }
+
+    private fun mp4Box(type: String, vararg children: ByteArray): ByteArray {
+        val payloadOut = ByteArrayOutputStream()
+        for (c in children) payloadOut.write(c)
+        val payload = payloadOut.toByteArray()
+        val buf = ByteBuffer.allocate(8 + payload.size)
+        buf.putInt(8 + payload.size)
+        buf.put(type.toByteArray(Charsets.US_ASCII))
+        buf.put(payload)
+        return buf.array()
+    }
+
+    private fun mp4FullBox(type: String, version: Int, flags: Int, vararg payloads: ByteArray): ByteArray {
+        val h = ByteBuffer.allocate(4)
+        h.put(version.toByte())
+        h.put(((flags shr 16) and 0xFF).toByte())
+        h.put(((flags shr 8) and 0xFF).toByte())
+        h.put((flags and 0xFF).toByte())
+        return mp4Box(type, h.array(), *payloads)
+    }
+
+    private fun generateFmp4NoSidx(durationSeconds: Int): ByteArray {
+        val timescale = 44100
+        val sampleCount = ((durationSeconds * 44100L) / 1024L).toInt().coerceAtLeast(1)
+        val sampleSize = 128
+        val ftyp = mp4Box("ftyp", "isom".toByteArray(), ByteBuffer.allocate(4).putInt(0).array(), "isomiso6mp41".toByteArray())
+        val mvhd = mp4FullBox("mvhd", 0, 0, ByteBuffer.allocate(96).apply {
+            position(8); putInt(timescale); putInt(sampleCount * 1024)
+            position(16); putInt(0x00010000); putShort(0x0100)
+            position(32); putInt(0x00010000); position(48); putInt(0x00010000); position(64); putInt(0x40000000)
+            position(92); putInt(2)
+        }.array())
+        val tkhd = mp4FullBox("tkhd", 0, 3, ByteBuffer.allocate(80).apply {
+            position(8); putInt(1); position(16); putInt(sampleCount * 1024)
+            position(32); putShort(0x0100)
+            position(36); putInt(0x00010000); position(52); putInt(0x00010000); position(68); putInt(0x40000000)
+        }.array())
+        val mdhd = mp4FullBox("mdhd", 0, 0, ByteBuffer.allocate(20).apply {
+            position(8); putInt(timescale); putInt(sampleCount * 1024); position(16); putShort(0x55C4.toShort())
+        }.array())
+        val hdlr = mp4FullBox("hdlr", 0, 0, ByteBuffer.allocate(25).apply { position(4); put("soun".toByteArray()) }.array())
+        val esds = mp4FullBox("esds", 0, 0, byteArrayOf(
+            0x03, 0x19, 0x00, 0x01, 0x00,
+            0x04, 0x11, 0x40, 0x15, 0x00, 0x00, 0x00, 0x00, 0x01, 0xF4.toByte(), 0x00, 0x00, 0x01, 0xF4.toByte(), 0x00,
+            0x05, 0x02, 0x12, 0x10, 0x06, 0x01, 0x02
+        ))
+        val mp4a = mp4Box("mp4a", ByteBuffer.allocate(28).apply {
+            position(6); putShort(1); position(16); putShort(2); putShort(16); position(24); putInt(timescale shl 16)
+        }.array(), esds)
+        val stsd = mp4FullBox("stsd", 0, 0, ByteBuffer.allocate(4).putInt(1).array(), mp4a)
+        val stts = mp4FullBox("stts", 0, 0, ByteBuffer.allocate(4).putInt(0).array())
+        val stsc = mp4FullBox("stsc", 0, 0, ByteBuffer.allocate(4).putInt(0).array())
+        val stsz = mp4FullBox("stsz", 0, 0, ByteBuffer.allocate(8).apply { putInt(0); putInt(0) }.array())
+        val stco = mp4FullBox("stco", 0, 0, ByteBuffer.allocate(4).putInt(0).array())
+        val stbl = mp4Box("stbl", stsd, stts, stsc, stsz, stco)
+        val smhd = mp4FullBox("smhd", 0, 0, ByteArray(4))
+        val dref = mp4FullBox("dref", 0, 0, ByteBuffer.allocate(4).putInt(1).array(), mp4FullBox("url ", 0, 1, ByteArray(0)))
+        val minf = mp4Box("minf", smhd, mp4Box("dinf", dref), stbl)
+        val trak = mp4Box("trak", tkhd, mp4Box("mdia", mdhd, hdlr, minf))
+        val trex = mp4FullBox("trex", 0, 0, ByteBuffer.allocate(20).apply {
+            putInt(1); putInt(1); putInt(1024); putInt(sampleSize); putInt(0)
+        }.array())
+        val moov = mp4Box("moov", mvhd, trak, mp4Box("mvex", trex))
+
+        val mfhd = mp4FullBox("mfhd", 0, 0, ByteBuffer.allocate(4).putInt(1).array())
+        val tfhd = mp4FullBox("tfhd", 0, 0x020038, ByteBuffer.allocate(16).apply {
+            putInt(1); putInt(1024); putInt(sampleSize); putInt(0x02000000)
+        }.array())
+        val tfdt = mp4FullBox("tfdt", 0, 0, ByteBuffer.allocate(4).putInt(0).array())
+        val mdat = mp4Box("mdat", ByteArray(sampleCount * sampleSize))
+        val trunSize = 12 + 8 + 4
+        val moofSize = 8 + mfhd.size + (8 + tfhd.size + tfdt.size + trunSize)
+        val trun = mp4FullBox("trun", 0, 0x000001, ByteBuffer.allocate(8).apply {
+            putInt(sampleCount); putInt(moofSize + 8)
+        }.array())
+        val moof = mp4Box("moof", mfhd, mp4Box("traf", tfhd, tfdt, trun))
+        return ftyp + moov + moof + mdat
+    }
+
+    @Test
+    fun mediaController_chunkedAdtsAndFmp4NoSidx_exposeSeekCommandAndSeekCleanly() {
+        val adts120 = generateAdtsAac(120)
+        val fmp4_120 = generateFmp4NoSidx(120)
+        server.dispatcher = object : MockDispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val p = request.path.orEmpty()
+                return if (p.contains("adts")) {
+                    MockResponse().setResponseCode(200)
+                        .addHeader("Content-Type", "audio/aac")
+                        .setChunkedBody(Buffer().write(adts120), 4096)
+                } else {
+                    val range = request.getHeader("Range")
+                    if (range != null && range.startsWith("bytes=")) {
+                        val parts = range.removePrefix("bytes=").split("-")
+                        val start = parts[0].toInt()
+                        val end = (parts.getOrNull(1)?.toIntOrNull() ?: (fmp4_120.size - 1)).coerceAtMost(fmp4_120.size - 1)
+                        MockResponse().setResponseCode(206).addHeader("Content-Type", "audio/mp4")
+                            .addHeader("Accept-Ranges", "bytes")
+                            .addHeader("Content-Range", "bytes $start-$end/${fmp4_120.size}")
+                            .setBody(Buffer().write(fmp4_120, start, end - start + 1))
+                    } else {
+                        MockResponse().setResponseCode(200).addHeader("Content-Type", "audio/mp4")
+                            .addHeader("Accept-Ranges", "bytes").setBody(Buffer().write(fmp4_120))
+                    }
+                }
+            }
+        }
+        server.start()
+
+        for (kind in listOf("fmp4_nosidx", "adts_chunked")) {
+            val clock = FakeClock(0L, false)
+            val player = buildPlayer(clock)
+            val session = MediaSession.Builder(context, object : ForwardingPlayer(player) {
+                override fun getAvailableCommands(): Player.Commands {
+                    val base = super.getAvailableCommands()
+                    return if (mediaItemCount > 0) base.buildUpon()
+                        .add(COMMAND_SEEK_TO_PREVIOUS).add(COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                        .add(COMMAND_SEEK_TO_NEXT).add(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                        .build() else base
+                }
+            }).setId("mc_$kind").build()
+            val mcFut = MediaController.Builder(context, session.token).buildAsync()
+            assertTrue(advanceUntil(clock, 100, 10L) { mcFut.isDone })
+            val mc = mcFut.get()
+
+            val item = makeItem(kind, server.url("/api/stream/$kind?quality=320&direct=1").toString(), 120.0)
+            mc.setMediaItems(listOf(item))
+            mc.prepare()
+            mc.play()
+
+            assertTrue("$kind initial ready", advanceUntil(clock, 200, 25L) { player.playbackState == Player.STATE_READY })
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue("$kind player must mark seekable", player.isCurrentMediaItemSeekable)
+            assertTrue("$kind MediaController MUST expose COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM",
+                mc.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM))
+
+            mc.seekTo(35_000L)
+            assertTrue("$kind seek forward to 35s via MediaController must succeed", advanceUntil(clock, 150, 25L) {
+                player.playbackState == Player.STATE_READY && player.currentPosition >= 30_000L
+            })
+
+            mc.seekTo(10_000L)
+            assertTrue("$kind seek back to 10s via MediaController must succeed", advanceUntil(clock, 150, 25L) {
+                player.playbackState == Player.STATE_READY && player.currentPosition in 5_000L..18_000L
+            })
+            assertNull("$kind no errors during MediaController seeks", player.playerError)
+
+            mc.release()
+            session.release()
+            player.release()
+        }
+    }
+
+    @Test
+    fun skipAndBackwardScrub_onNonRangedAndSlowStreams_cancelBlockedSocketsAndStayInstant() {
+        val cbr180 = generateCbrMp3(180)
+        val reqPaths = Collections.synchronizedList(mutableListOf<String>())
+        server.dispatcher = object : MockDispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val p = request.path.orEmpty()
+                val r = request.getHeader("Range")
+                reqPaths += "$p|$r"
+                return when {
+                    p.contains("norange_slow") -> {
+                        val rangeStart = r?.removePrefix("bytes=")?.substringBefore("-")?.toIntOrNull()
+                        if (rangeStart != null && rangeStart >= 3_000_000) {
+                            MockResponse().setResponseCode(200)
+                                .addHeader("Content-Type", "audio/mpeg")
+                                .setHeadersDelay(6_000, TimeUnit.MILLISECONDS)
+                                .setBody(Buffer().write(cbr180))
+                        } else {
+                            // Deliver initial prefix briskly so >= 18s (~720KB) caches into RAM cleanly,
+                            // while seeking to 140s (~5.6MB) triggers the 6,000ms stalled HTTP socket.
+                            MockResponse().setResponseCode(200)
+                                .addHeader("Content-Type", "audio/mpeg")
+                                .throttleBody(2_000_000, 1, TimeUnit.SECONDS)
+                                .setBody(Buffer().write(cbr180))
+                        }
+                    }
+                    else -> rangeResponse(cbr180, r)
+                }
+            }
+        }
+        server.start()
+
+        val clock = FakeClock(0L, false)
+        val player = buildPlayer(clock)
+        val session = MediaSession.Builder(context, ForwardingPlayer(player)).setId("skip_cancel").build()
+        val mcFut = MediaController.Builder(context, session.token).buildAsync()
+        assertTrue(advanceUntil(clock, 100, 10L) { mcFut.isDone })
+        val mc = mcFut.get()
+
+        val slowTrack = makeItem("norange_slow", server.url("/api/stream/norange_slow?quality=320&direct=1").toString(), 180.0)
+        val normalTrack = makeItem("normal_ranged", server.url("/api/stream/normal_ranged?quality=320&direct=1").toString(), 180.0)
+        mc.setMediaItems(listOf(slowTrack, normalTrack))
+        mc.prepare()
+        mc.play()
+        assertTrue(advanceUntil(clock, 200, 25L) {
+            player.playbackState == Player.STATE_READY && player.bufferedPosition >= 18_000L
+        })
+
+        // Seek far past buffer (~5.6MB) to trigger the 6,000ms stalled HTTP call, then skip immediately
+        mc.seekTo(140_000L)
+        Thread.sleep(60)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val skipStartMs = System.currentTimeMillis()
+        mc.seekToNextMediaItem()
+        assertTrue("Skipping away from blocked socket must become READY fast",
+            advanceUntil(clock, 150, 25L) { player.currentMediaItemIndex == 1 && player.playbackState == Player.STATE_READY })
+        val skipElapsedMs = System.currentTimeMillis() - skipStartMs
+        assertTrue("Skip must NOT wait for 6,000ms stalled HTTP call (took ${skipElapsedMs}ms)", skipElapsedMs < 2_000L)
+
+        // Now go back to track 0 at 10s (already in ActiveStreamMemoryCache RAM) -> instant!
+        val beforeBackReqs = reqPaths.size
+        val backStartMs = System.currentTimeMillis()
+        mc.seekTo(0, 10_000L)
+        assertTrue("Going back to buffered prefix of track 0 must be ready instantly",
+            advanceUntil(clock, 150, 25L) {
+                player.currentMediaItemIndex == 0 && player.playbackState == Player.STATE_READY && player.currentPosition in 5_000L..18_000L
+            })
+        val backElapsedMs = System.currentTimeMillis() - backStartMs
+        assertTrue("Backward seek into RAM prefix must be instant (<1000ms, took ${backElapsedMs}ms)", backElapsedMs < 1_000L)
+        val backReqsForPrefix = reqPaths.drop(beforeBackReqs).filter { it.contains("400") }
+        assertTrue("Backward seek into RAM-cached track 0 must not re-fetch offset 10s (saw $backReqsForPrefix)", backReqsForPrefix.isEmpty())
+        assertNull(player.playerError)
+
+        mc.release()
+        session.release()
         player.release()
     }
 

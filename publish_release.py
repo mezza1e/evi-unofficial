@@ -7,9 +7,9 @@ import sys
 
 owner = "mezza1e"
 repo = "evi-unofficial"
-tag_name = "v1.0.5"
-release_title = "Evi Unofficial v1.0.5"
-apk_name = "Evi-Unofficial-1.0.5.apk"
+tag_name = "v1.0.6"
+release_title = "Evi Unofficial v1.0.6"
+apk_name = "Evi-Unofficial-1.0.6.apk"
 apk_path = os.path.join(os.path.dirname(__file__), apk_name)
 
 if not os.path.exists(apk_path):
@@ -47,19 +47,19 @@ headers = {
 }
 
 # 3. Prepare Release Description
-release_body = f"""## 🎵 Evi Unofficial v1.0.5
+release_body = f"""## 🎵 Evi Unofficial v1.0.6
 
-Fixes broken timeline seeking (forward/back) on online streamed songs and resolves slow/sluggish track skipping across non-downloaded tracks, verified with real `ExoPlayer` + `OkHttp` + `SimpleCache` + `MockWebServer` integration and stress tests.
+Permanently resolves global timeline/seekbar unresponsiveness (inability to scrub forward or go back) and sluggish track skipping across all online streamed songs, while preserving full `REPEAT_MODE_ONE` ("Loop 1") and offline download stability.
 
-### 🐛 Seeking, Timeline & Track-Skipping Fixes:
-- ⏩ **Fixed Online Timeline Seeking & VBR/Chunked Stalls**: Switched `DefaultExtractorsFactory` from `setConstantBitrateSeekingAlwaysEnabled(true)` (which triggered `OkHttpDataSource.skipFully()` megabyte network stalls and timeouts on chunked/non-range streams and inflated quiet-intro VBR durations) to `setConstantBitrateSeekingEnabled(true)` + `Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING`, paired with bidirectional `DurationGuardedMediaSource` clamping (guards both `< 0.70x` truncated durations and `> 1.35x` inflated VBR estimates).
-- 🎚️ **Fixed Frozen Now Playing Seekbar (`NowPlayingSheet` & `PlaybackController`)**: Added a hard 1.5s safety timeout and `EVENT_POSITION_DISCONTINUITY` / skip-action clearing for `localPendingSeekMs` and `pendingSeekTargetMs` so adjusted or slow seeks can never freeze the timeline thumb in place.
-- 🚀 **Instant Track Skipping via Isolated Streaming HTTP Pipeline (`EviApplication`)**: Gave `streamingHttpClient` its own dedicated OkHttp `Dispatcher` (`maxRequestsPerHost = 16`) and `ConnectionPool` (plus a separate download client), preventing audio streams from queuing behind Coil artwork, lyrics, heartbeats, history, or downloads on OkHttp's default 5-slot per-host limit.
-- ⚡ **Instant Call Cancellation, Short-TTL Redirect Reuse & Fast Playback Start**: Upgraded `StableUriDataSource` to immediately cancel in-flight OkHttp calls when aborted mid-stream (seek/skip), reuse resolved 302 CDN URLs in memory for 90s with automatic fallback on expiration (still keeping disk `exo_redir` clean), lowered `bufferForPlaybackMs` to `500ms` / `bufferForPlaybackAfterRebufferMs` to `1000ms`, moved `SimpleCache` initialization and eviction strictly off the main thread (`Dispatchers.IO`), and rotated to a clean `stream_cache_v3` directory.
-- 🧪 **Real ExoPlayer Seeking & Skip Stress Suite (`SeekAndSkipStressTest`)**: Verified forward/backward seeking on chunked & ranged CBR/VBR tracks, 10-track rapid skipping while the API client is saturated, 302 redirect reuse + 403 expiration fallback, and all existing `REPEAT_MODE_ONE` loop tests (49/49 tests passing).
+### 🐛 Root Causes Fixed:
+- 🔓 **Removed `SimpleCache` & 2MB `CacheDataSink` Bottleneck on Online Streams**: Eliminated global `SimpleCache` monitor/SQLite lock contention, automatic legacy cache corruption (`stream_cache_v3` purged on startup), and forced `Range: bytes=0-2097151` 2MB fragment teardowns on initial opens — restoring single clean HTTP opens (`GET /api/stream/...`) and preventing `$O(N^2)$` `skipBytes()` stalls on non-ranged (`200 OK`) servers.
+- 🎯 **Universal Seekability for Chunked & Unindexed Audio (`SeekabilityEnsuringExtractorsFactory`)**: Wrapped `SeekMap.Unseekable` streams (including fragmented MP4 without `sidx` and chunked ADTS AAC / FLAC / Ogg) in a seekable timeline map so `MediaController` always exposes `COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM` and in-buffer / RAM-cached backward & forward seeks never get silently dropped or clamped to `0:00`.
+- 🧠 **Lock-Free In-Memory Stream Prefix & Repeat Cache (`ActiveStreamMemoryCache`)**: Stores contiguous `[0..prefix)` bytes (up to 16 MB per entry / 24 MB total) purely in RAM so backward scrubbing works instantaneously even on chunked or non-ranged `200 OK` endpoints, and completed tracks loop on `REPEAT_MODE_ONE` straight from RAM with zero upstream truncation risk.
+- ⚡ **Out-of-Band HTTP Socket Cancellation (`CancelAwareMediaPeriod` & `SourceCallTracker`)**: Skipping tracks or seeking past buffer now calls `OkHttp Call.cancel()` synchronously on the playback thread (`releasePeriod` when active periods drop to 0, `releaseSourceInternal`, and out-of-buffer `seekToUs`), aborting blocked sockets immediately without interrupting concurrent `REPEAT_MODE_ONE` preloads.
+- 🧪 **Expanded Regression & Stress Suite (`51/51` Passing)**: Fixed `FakeClock` test determinism and added end-to-end `MediaSession` + `MediaController` verification covering `fMP4` without `sidx`, chunked `ADTS AAC`, `200 OK` non-ranged backward scrubs, and immediate cancellation of stalled HTTP sockets during track skips.
 
 ### 🔒 Security & Verification:
-- Built and tested via `./gradlew testDebugUnitTest assembleRelease` (49/49 unit & ExoPlayer tests passed).
+- Built and tested via `./gradlew testDebugUnitTest assembleRelease` (`51/51` unit & ExoPlayer tests passed, `0` skipped).
 - **File**: `{apk_name}`
 - **SHA-256 Checksum**:
   `{sha256_hash}`

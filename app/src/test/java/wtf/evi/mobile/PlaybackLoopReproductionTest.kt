@@ -230,8 +230,11 @@ class PlaybackLoopReproductionTest {
         assertTrue("Fixed build must never drop duration to ~10s (observed=$observedDurations)",
             observedDurations.all { it >= 85_000L })
         assertTrue("Fixed build duration must remain full length", fixedPlayer.duration >= 85_000L)
-        assertTrue("Fixed build must write progressive stream to SimpleCache",
-            streamCache.getCachedSpans("fixed_320").isNotEmpty())
+        assertEquals(
+            "Streaming pipeline must not lock or split tracks in SimpleCache SQLite",
+            0,
+            streamCache.getCachedSpans("fixed_320").size
+        )
         assertNull(fixedPlayer.playerError)
         fixedPlayer.release()
     }
@@ -342,7 +345,7 @@ class PlaybackLoopReproductionTest {
         player.play()
 
         assertTrue(advanceUntil(clock, 1200, 100L) { repeatCount >= 3 })
-        assertTrue("Must cache redirected stream locally", streamCache.getCachedSpans("r1_320").isNotEmpty())
+        assertEquals(0, streamCache.getCachedSpans("r1_320").size)
         val storedRedir = ContentMetadata.getRedirectedUri(streamCache.getContentMetadata("r1_320"))
         assertNull("StableUriDataSource must prevent ephemeral 302 redirect from sticking in cache", storedRedir)
         assertTrue("3 repeats should not require 4+ CDN downloads (cdnHits=${cdnHits.get()})", cdnHits.get() <= 2)
