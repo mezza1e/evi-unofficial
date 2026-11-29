@@ -7,9 +7,9 @@ import sys
 
 owner = "mezza1e"
 repo = "evi-unofficial"
-tag_name = "v1.0.4"
-release_title = "Evi Unofficial v1.0.4"
-apk_name = "Evi-Unofficial-1.0.4.apk"
+tag_name = "v1.0.5"
+release_title = "Evi Unofficial v1.0.5"
+apk_name = "Evi-Unofficial-1.0.5.apk"
 apk_path = os.path.join(os.path.dirname(__file__), apk_name)
 
 if not os.path.exists(apk_path):
@@ -47,19 +47,19 @@ headers = {
 }
 
 # 3. Prepare Release Description
-release_body = f"""## 🎵 Evi Unofficial v1.0.4
+release_body = f"""## 🎵 Evi Unofficial v1.0.5
 
-Fixes the Loop (1) (`REPEAT_MODE_ONE`) mid-song random restart and bogus 10-second duration glitch, verified with real `ExoPlayer` + `SimpleCache` + `OkHttpDataSource` + `MockWebServer` integration and stress tests.
+Fixes broken timeline seeking (forward/back) on online streamed songs and resolves slow/sluggish track skipping across non-downloaded tracks, verified with real `ExoPlayer` + `OkHttp` + `SimpleCache` + `MockWebServer` integration and stress tests.
 
-### 🐛 Playback Engine & Loop (1) Fixes:
-- ⏱️ **Duration & Seekbar Guard (`DurationGuardedMediaSource`)**: Prevents chunked HTTP streams (unknown `Content-Length`) from being misclassified as live or overwritten to a bogus ~10s duration when preloading or transitioning periods under `REPEAT_MODE_ONE`, paired with `PlaybackController` duration anchoring.
-- 💾 **Working Stream Caching (`CacheDataSource`)**: Removed `CacheDataSource.FLAG_IGNORE_CACHE_FOR_UNSET_LENGTH_REQUESTS` (which bypassed `SimpleCache` on every progressive ExoPlayer request because `DataSpec.length == C.LENGTH_UNSET`) and configured 2MB cache fragments, so looping tracks reuse cached spans cleanly without redundant HTTP connections.
-- 🔁 **Constant-Bitrate Seeking Without `IndexSeeker` Corruption**: Replaced `Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING` with `setConstantBitrateSeekingEnabled(true)` + `setConstantBitrateSeekingAlwaysEnabled(true)` so toggling `REPEAT_MODE_ONE` late in a track never clamps `seekToCurrentPosition` back to `0:00` or overwrites the timeline with partial EOF durations.
-- 🧹 **Auto-Evict Truncated Cache Spans**: Automatically evicts remote cache keys on unexpectedly short auto-transitions so incomplete stream responses can never poison repeat loops.
-- 🧪 **Real ExoPlayer Stress Test Suite (`PlaybackLoopReproductionTest`)**: Verified legacy bug reproduction vs fixed behavior, chunked multi-track `REPEAT_MODE_ONE` toggling, 302 redirect caching (`StableUriDataSource`), mixed offline/online queue skipping/scrubbing, and 5,000-case duration-guard fuzzing.
+### 🐛 Seeking, Timeline & Track-Skipping Fixes:
+- ⏩ **Fixed Online Timeline Seeking & VBR/Chunked Stalls**: Switched `DefaultExtractorsFactory` from `setConstantBitrateSeekingAlwaysEnabled(true)` (which triggered `OkHttpDataSource.skipFully()` megabyte network stalls and timeouts on chunked/non-range streams and inflated quiet-intro VBR durations) to `setConstantBitrateSeekingEnabled(true)` + `Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING`, paired with bidirectional `DurationGuardedMediaSource` clamping (guards both `< 0.70x` truncated durations and `> 1.35x` inflated VBR estimates).
+- 🎚️ **Fixed Frozen Now Playing Seekbar (`NowPlayingSheet` & `PlaybackController`)**: Added a hard 1.5s safety timeout and `EVENT_POSITION_DISCONTINUITY` / skip-action clearing for `localPendingSeekMs` and `pendingSeekTargetMs` so adjusted or slow seeks can never freeze the timeline thumb in place.
+- 🚀 **Instant Track Skipping via Isolated Streaming HTTP Pipeline (`EviApplication`)**: Gave `streamingHttpClient` its own dedicated OkHttp `Dispatcher` (`maxRequestsPerHost = 16`) and `ConnectionPool` (plus a separate download client), preventing audio streams from queuing behind Coil artwork, lyrics, heartbeats, history, or downloads on OkHttp's default 5-slot per-host limit.
+- ⚡ **Instant Call Cancellation, Short-TTL Redirect Reuse & Fast Playback Start**: Upgraded `StableUriDataSource` to immediately cancel in-flight OkHttp calls when aborted mid-stream (seek/skip), reuse resolved 302 CDN URLs in memory for 90s with automatic fallback on expiration (still keeping disk `exo_redir` clean), lowered `bufferForPlaybackMs` to `500ms` / `bufferForPlaybackAfterRebufferMs` to `1000ms`, moved `SimpleCache` initialization and eviction strictly off the main thread (`Dispatchers.IO`), and rotated to a clean `stream_cache_v3` directory.
+- 🧪 **Real ExoPlayer Seeking & Skip Stress Suite (`SeekAndSkipStressTest`)**: Verified forward/backward seeking on chunked & ranged CBR/VBR tracks, 10-track rapid skipping while the API client is saturated, 302 redirect reuse + 403 expiration fallback, and all existing `REPEAT_MODE_ONE` loop tests (49/49 tests passing).
 
 ### 🔒 Security & Verification:
-- Built and tested via `./gradlew testDebugUnitTest assembleRelease` (44/44 unit & ExoPlayer tests passed).
+- Built and tested via `./gradlew testDebugUnitTest assembleRelease` (49/49 unit & ExoPlayer tests passed).
 - **File**: `{apk_name}`
 - **SHA-256 Checksum**:
   `{sha256_hash}`

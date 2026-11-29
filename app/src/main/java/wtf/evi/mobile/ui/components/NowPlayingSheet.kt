@@ -418,9 +418,19 @@ fun NowPlayingDialog(
                 LaunchedEffect(playbackState.currentSong?.id) {
                     localPendingSeekMs = null
                 }
-                LaunchedEffect(playbackState.positionMs) {
+                LaunchedEffect(playbackState.positionMs, playbackState.seekPendingPositionMs) {
                     val local = localPendingSeekMs
-                    if (local != null && kotlin.math.abs(playbackState.positionMs - local) < 1500L) {
+                    if (local != null && (
+                        kotlin.math.abs(playbackState.positionMs - local) < 1500L ||
+                            playbackState.seekPendingPositionMs == null
+                        )
+                    ) {
+                        localPendingSeekMs = null
+                    }
+                }
+                LaunchedEffect(localPendingSeekMs) {
+                    if (localPendingSeekMs != null) {
+                        kotlinx.coroutines.delay(1500L)
                         localPendingSeekMs = null
                     }
                 }

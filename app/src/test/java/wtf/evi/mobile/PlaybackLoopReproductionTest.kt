@@ -54,7 +54,7 @@ import kotlin.random.Random
 
 @OptIn(UnstableApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], application = android.app.Application::class)
 class PlaybackLoopReproductionTest {
 
     private lateinit var context: Context
@@ -65,6 +65,7 @@ class PlaybackLoopReproductionTest {
 
     @Before
     fun setUp() {
+        EviMediaSourceSupport.clearRedirectCache()
         context = ApplicationProvider.getApplicationContext()
         cacheDir = File(context.cacheDir, "repro_cache_${System.nanoTime()}").apply { mkdirs() }
         streamCache = SimpleCache(

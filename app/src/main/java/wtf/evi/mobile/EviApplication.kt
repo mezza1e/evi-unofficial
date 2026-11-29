@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import okhttp3.Cache
 import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import wtf.evi.mobile.data.download.DownloadManager
 import wtf.evi.mobile.data.model.Artist
@@ -100,9 +101,28 @@ class AppContainer(context: Context) {
     val cookieJar = SessionCookieJar(context)
     val settingsStore = SettingsStore(context)
     val downloadStore = DownloadStore(context)
-    val connectionPool = ConnectionPool(maxIdleConnections = 12, keepAliveDuration = 5, TimeUnit.MINUTES)
+    val connectionPool = ConnectionPool(maxIdleConnections = 16, keepAliveDuration = 5, TimeUnit.MINUTES)
+    private val streamingConnectionPool = ConnectionPool(maxIdleConnections = 12, keepAliveDuration = 5, TimeUnit.MINUTES)
+
+    private val apiDispatcher = Dispatcher().apply {
+        maxRequests = 64
+        maxRequestsPerHost = 16
+    }
+
+    // Isolated Dispatcher + ConnectionPool for ExoPlayer audio streaming so track skips & seeks
+    // are NEVER queued behind Coil artwork, lyrics, heartbeats, history, or offline downloads.
+    private val streamingDispatcher = Dispatcher().apply {
+        maxRequests = 32
+        maxRequestsPerHost = 16
+    }
+
+    private val downloadDispatcher = Dispatcher().apply {
+        maxRequests = 16
+        maxRequestsPerHost = 4
+    }
 
     val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .dispatcher(apiDispatcher)
         .connectionPool(connectionPool)
         .retryOnConnectionFailure(true)
         .followRedirects(true)
@@ -119,18 +139,36 @@ class AppContainer(context: Context) {
         }
         .build()
 
-    val streamingHttpClient: OkHttpClient = httpClient.newBuilder()
+    val streamingHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .dispatcher(streamingDispatcher)
+        .connectionPool(streamingConnectionPool)
+        .retryOnConnectionFailure(true)
+        .followRedirects(true)
+        .cookieJar(cookieJar)
         .cache(null) // Audio streaming relies on ExoPlayer's CacheDataSource; disable OkHttp disk cache to prevent range-request conflicts
-        .connectTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .addInterceptor { chain ->
+            val req = chain.request().newBuilder()
+                .header("User-Agent", EVI_USER_AGENT)
+                .header("Connection", "keep-alive")
+                .build()
+            chain.proceed(req)
+        }
+        .build()
+
+    private val downloadHttpClient: OkHttpClient = httpClient.newBuilder()
+        .dispatcher(downloadDispatcher)
+        .cache(null)
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
     val apiClient = EviApiClient(httpClient, cookieJar)
-    val downloadManager = DownloadManager(context, httpClient, downloadStore)
+    val downloadManager = DownloadManager(context, downloadHttpClient, downloadStore)
 
     @OptIn(UnstableApi::class)
     val streamCache: SimpleCache by lazy {
-        val dir = File(cacheDir, "stream_cache_v2")
+        val dir = File(cacheDir, "stream_cache_v3")
         val evictor = LeastRecentlyUsedCacheEvictor(256L * 1024L * 1024L)
         val dbProvider = StandaloneDatabaseProvider(appContext)
         runCatching { SimpleCache(dir, evictor, dbProvider) }.getOrElse {
@@ -141,15 +179,18 @@ class AppContainer(context: Context) {
     }
 
     init {
-        // Purge any legacy ExoPlayer SimpleCache directory (media_cache) from older builds
-        // where expired presigned redirects (exo_redir) or partial chunked spans could persist across restarts.
+        // Purge legacy SimpleCache directories and pre-warm streamCache off the main thread
+        // so first playback & track skips never stall on SQLite/disk initialization.
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             runCatching {
-                val legacyMediaCache = File(cacheDir, "media_cache")
-                if (legacyMediaCache.exists()) {
-                    legacyMediaCache.deleteRecursively()
+                listOf("media_cache", "stream_cache_v2").forEach { oldName ->
+                    val legacy = File(cacheDir, oldName)
+                    if (legacy.exists()) {
+                        legacy.deleteRecursively()
+                    }
                 }
             }
+            runCatching { streamCache }
         }
     }
 

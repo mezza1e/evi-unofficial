@@ -85,7 +85,8 @@ class PlaybackController(
 
                     val effectivePos = if (targetMs != null) {
                         val diff = kotlin.math.abs(actualPos - targetMs)
-                        if (diff < 1500L || (mc.playbackState == Player.STATE_READY && (now - lastSeekTimestampMs) > 2500L)) {
+                        val elapsed = now - lastSeekTimestampMs
+                        if (diff < 1500L || (mc.playbackState == Player.STATE_READY && elapsed > 1200L) || elapsed > 4000L) {
                             pendingSeekTargetMs = null
                             actualPos
                         } else {
@@ -139,7 +140,8 @@ class PlaybackController(
 
         val effectivePos = if (targetMs != null) {
             val diff = kotlin.math.abs(actualPos - targetMs)
-            if (diff < 1500L || (mc.playbackState == Player.STATE_READY && (now - lastSeekTimestampMs) > 2500L)) {
+            val elapsed = now - lastSeekTimestampMs
+            if (diff < 1500L || (mc.playbackState == Player.STATE_READY && elapsed > 1200L) || elapsed > 4000L) {
                 pendingSeekTargetMs = null
                 actualPos
             } else {
@@ -166,7 +168,13 @@ class PlaybackController(
 
     private val controllerListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
-            if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
+            if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) ||
+                events.contains(Player.EVENT_PLAYER_ERROR)
+            ) {
+                pendingSeekTargetMs = null
+            } else if (events.contains(Player.EVENT_POSITION_DISCONTINUITY) &&
+                player.playbackState == Player.STATE_READY
+            ) {
                 pendingSeekTargetMs = null
             }
             val needsQueueRefresh = events.contains(Player.EVENT_TIMELINE_CHANGED) ||
@@ -186,6 +194,7 @@ class PlaybackController(
         val clean = songs.filter { it.id.isNotBlank() }
         if (clean.isEmpty()) return
         val mc = controller ?: return
+        pendingSeekTargetMs = null
         cachedQueue = emptyList()
         val items = clean.map { toMediaItemWithOfflineCheck(it) }
         val safeIdx = startIndex.coerceIn(0, items.lastIndex)
@@ -199,6 +208,7 @@ class PlaybackController(
     fun playAtQueueIndex(index: Int) {
         val mc = controller ?: return
         if (index in 0 until mc.mediaItemCount) {
+            pendingSeekTargetMs = null
             mc.seekTo(index, 0L)
             mc.play()
         }
@@ -250,6 +260,7 @@ class PlaybackController(
 
     fun skipNext() {
         val mc = controller ?: return
+        pendingSeekTargetMs = null
         if (mc.repeatMode == Player.REPEAT_MODE_ONE && mc.mediaItemCount > 1) {
             val nextIdx = mc.currentTimeline
                 .getNextWindowIndex(mc.currentMediaItemIndex, Player.REPEAT_MODE_ALL, mc.shuffleModeEnabled)
@@ -263,6 +274,7 @@ class PlaybackController(
     }
 
     fun skipPrevious() {
+        pendingSeekTargetMs = null
         controller?.seekToPrevious()
     }
 

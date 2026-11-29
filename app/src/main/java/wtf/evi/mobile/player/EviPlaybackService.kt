@@ -94,13 +94,13 @@ class EviPlaybackService : MediaSessionService() {
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 20_000,
-                /* maxBufferMs = */ 60_000,
-                /* bufferForPlaybackMs = */ 1_500,
-                /* bufferForPlaybackAfterRebufferMs = */ 3_000
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 45_000,
+                /* bufferForPlaybackMs = */ 500,
+                /* bufferForPlaybackAfterRebufferMs = */ 1_000
             )
             .setBackBuffer(
-                /* backBufferDurationMs = */ 120_000,
+                /* backBufferDurationMs = */ 60_000,
                 /* retainBackBufferFromKeyframe = */ true
             )
             .setPrioritizeTimeOverSizeThresholds(true)
@@ -586,7 +586,9 @@ class EviPlaybackService : MediaSessionService() {
                 if (isRemote && !cacheKey.isNullOrBlank() && expectedMs >= 15_000L &&
                     oldPosition.positionMs in 1L until (expectedMs * 0.65).toLong()
                 ) {
-                    runCatching { container.streamCache.removeResource(cacheKey) }
+                    serviceScope.launch(Dispatchers.IO) {
+                        runCatching { container.streamCache.removeResource(cacheKey) }
+                    }
                 }
             }
         }
@@ -688,9 +690,11 @@ class EviPlaybackService : MediaSessionService() {
                 }
             }
 
-            // 2. Evict any corrupted/partial cache spans for the failing remote stream
+            // 2. Evict any corrupted/partial cache spans for the failing remote stream off the main thread
             currentItem?.localConfiguration?.customCacheKey?.let { key ->
-                runCatching { container.streamCache.removeResource(key) }
+                serviceScope.launch(Dispatchers.IO) {
+                    runCatching { container.streamCache.removeResource(key) }
+                }
             }
 
             val isNetworkOrIo = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
