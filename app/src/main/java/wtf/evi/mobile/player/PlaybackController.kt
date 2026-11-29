@@ -41,6 +41,12 @@ class PlaybackController(
     private val context: Context,
     private val container: AppContainer
 ) {
+    private data class PendingQueueLoad(
+        val songs: List<Song>,
+        val startIndex: Int,
+        val shuffle: Boolean
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var controller: MediaController? = null
     private var tickerJob: Job? = null
@@ -48,8 +54,12 @@ class PlaybackController(
     private var lastSeekTimestampMs: Long = 0L
     private var pendingSkipJob: Job? = null
     private var pendingSkipTargetIndex: Int? = null
-    private var lastSkipTapMs: Long = -PlaybackAudioPolicy.SKIP_BURST_THRESHOLD_MS - 1L
+    private var pendingQueueLoad: PendingQueueLoad? = null
+    private var lastTrackChangeTapMs: Long = -PlaybackAudioPolicy.SKIP_BURST_THRESHOLD_MS - 1L
     private var cachedQueue: List<Song> = emptyList()
+
+    private fun hasPendingTrackChange(): Boolean =
+        pendingQueueLoad != null || pendingSkipTargetIndex != null
 
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
@@ -82,7 +92,7 @@ class PlaybackController(
         tickerJob = scope.launch {
             while (isActive) {
                 val mc = controller
-                if (mc != null && pendingSkipTargetIndex == null &&
+                if (mc != null && !hasPendingTrackChange() &&
                     (mc.isPlaying || mc.playbackState == Player.STATE_BUFFERING)
                 ) {
                     val cur = _state.value
@@ -123,6 +133,26 @@ class PlaybackController(
     }
 
     private fun syncFromPlayer(mc: MediaController, fullQueueRefresh: Boolean = false) {
+        val stagedLoad = pendingQueueLoad
+        if (stagedLoad != null) {
+            val safeIdx = stagedLoad.startIndex.coerceIn(0, stagedLoad.songs.lastIndex)
+            val stagedSong = stagedLoad.songs[safeIdx]
+            _state.value = PlaybackUiState(
+                currentSong = stagedSong,
+                queue = stagedLoad.songs,
+                currentIndex = safeIdx,
+                isPlaying = true,
+                isBuffering = true,
+                positionMs = 0L,
+                seekPendingPositionMs = null,
+                durationMs = stagedSong.durationMs.coerceAtLeast(0L),
+                bufferedMs = 0L,
+                shuffleEnabled = stagedLoad.shuffle,
+                repeatMode = mc.repeatMode
+            )
+            return
+        }
+
         val queue = if (fullQueueRefresh || cachedQueue.size != mc.mediaItemCount || cachedQueue.isEmpty()) {
             val q = (0 until mc.mediaItemCount).mapNotNull { idx ->
                 MediaItemMapper.fromMediaItem(mc.getMediaItemAt(idx))
@@ -210,30 +240,136 @@ class PlaybackController(
         return MediaItemMapper.toMediaItem(song, quality, audioFile, thumbFile)
     }
 
-    fun playQueue(songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false) {
-        val clean = songs.filter { it.id.isNotBlank() }
-        if (clean.isEmpty()) return
-        val mc = controller ?: return
-        cancelPendingSkip(resetLastTap = true)
-        pendingSeekTargetMs = null
+    private fun commitQueueLoad(
+        mc: MediaController,
+        songs: List<Song>,
+        startIndex: Int,
+        shuffle: Boolean,
+        resumePlay: Boolean = true
+    ) {
         cachedQueue = emptyList()
-        val items = clean.map { toMediaItemWithOfflineCheck(it) }
+        val items = songs.map { toMediaItemWithOfflineCheck(it) }
         val safeIdx = startIndex.coerceIn(0, items.lastIndex)
         mc.shuffleModeEnabled = shuffle
         mc.setMediaItems(items, safeIdx, 0L)
         mc.prepare()
-        mc.play()
+        if (resumePlay) mc.play()
         syncFromPlayer(mc, fullQueueRefresh = true)
+    }
+
+    private fun scheduleQueueLoad(songs: List<Song>, startIndex: Int, shuffle: Boolean, delayMs: Long) {
+        val safeIdx = startIndex.coerceIn(0, songs.lastIndex)
+        pendingSkipJob?.cancel()
+        pendingSkipTargetIndex = null
+        pendingQueueLoad = PendingQueueLoad(songs, safeIdx, shuffle)
+        cachedQueue = songs
+
+        val targetSong = songs[safeIdx]
+        _state.value = _state.value.copy(
+            currentSong = targetSong,
+            queue = songs,
+            currentIndex = safeIdx,
+            isPlaying = true,
+            isBuffering = true,
+            positionMs = 0L,
+            seekPendingPositionMs = null,
+            durationMs = targetSong.durationMs.coerceAtLeast(0L),
+            bufferedMs = 0L,
+            shuffleEnabled = shuffle
+        )
+
+        pendingSkipJob = scope.launch {
+            delay(delayMs)
+            val load = pendingQueueLoad
+            pendingQueueLoad = null
+            pendingSkipJob = null
+            val activeMc = controller ?: return@launch
+            if (load != null) {
+                commitQueueLoad(activeMc, load.songs, load.startIndex, load.shuffle)
+            }
+        }
+    }
+
+    private fun scheduleExistingQueueSeek(mc: MediaController, targetIndex: Int, restartCurrent: Boolean, delayMs: Long) {
+        pendingSkipJob?.cancel()
+        pendingQueueLoad = null
+        pendingSkipTargetIndex = targetIndex
+
+        val queue = _state.value.queue
+        val targetSong = queue.getOrNull(targetIndex)
+            ?: if (targetIndex in 0 until mc.mediaItemCount) {
+                MediaItemMapper.fromMediaItem(mc.getMediaItemAt(targetIndex))
+            } else {
+                null
+            }
+        _state.value = _state.value.copy(
+            currentSong = targetSong ?: _state.value.currentSong,
+            currentIndex = if (targetIndex in queue.indices) targetIndex else _state.value.currentIndex,
+            positionMs = 0L,
+            seekPendingPositionMs = null,
+            durationMs = targetSong?.durationMs?.takeIf { it > 0L } ?: 0L,
+            bufferedMs = 0L
+        )
+
+        pendingSkipJob = scope.launch {
+            delay(delayMs)
+            val targetIdx = pendingSkipTargetIndex
+            pendingSkipTargetIndex = null
+            pendingSkipJob = null
+            val activeMc = controller ?: return@launch
+            if (targetIdx != null && targetIdx in 0 until activeMc.mediaItemCount) {
+                executeSkipCommit(activeMc, targetIdx, restartCurrent)
+            }
+        }
+    }
+
+    fun playQueue(songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false) {
+        val clean = songs.filter { it.id.isNotBlank() }
+        if (clean.isEmpty()) return
+        val mc = controller ?: return
+        pendingSeekTargetMs = null
+        val safeIdx = startIndex.coerceIn(0, clean.lastIndex)
+        val now = SystemClock.elapsedRealtime()
+        val elapsed = now - lastTrackChangeTapMs
+        lastTrackChangeTapMs = now
+
+        val delayMs = PlaybackAudioPolicy.computeBurstCoalesceDelayMs(hasPendingTrackChange(), elapsed)
+        if (delayMs <= 0L) {
+            cancelPendingSkip(resetLastTap = false)
+            commitQueueLoad(mc, clean, safeIdx, shuffle)
+            return
+        }
+        scheduleQueueLoad(clean, safeIdx, shuffle, delayMs)
     }
 
     fun playAtQueueIndex(index: Int) {
         val mc = controller ?: return
-        if (index in 0 until mc.mediaItemCount) {
-            cancelPendingSkip(resetLastTap = true)
-            pendingSeekTargetMs = null
-            mc.seekTo(index, 0L)
-            mc.play()
+        pendingSeekTargetMs = null
+        val now = SystemClock.elapsedRealtime()
+        val elapsed = now - lastTrackChangeTapMs
+        lastTrackChangeTapMs = now
+
+        val stagedLoad = pendingQueueLoad
+        val validRange = stagedLoad?.songs?.indices ?: (0 until mc.mediaItemCount)
+        if (index !in validRange) return
+
+        val delayMs = PlaybackAudioPolicy.computeBurstCoalesceDelayMs(hasPendingTrackChange(), elapsed)
+        if (stagedLoad != null) {
+            if (delayMs <= 0L) {
+                cancelPendingSkip(resetLastTap = false)
+                commitQueueLoad(mc, stagedLoad.songs, index, stagedLoad.shuffle)
+            } else {
+                scheduleQueueLoad(stagedLoad.songs, index, stagedLoad.shuffle, delayMs)
+            }
+            return
         }
+
+        if (delayMs <= 0L) {
+            cancelPendingSkip(resetLastTap = false)
+            executeSkipCommit(mc, index, restartCurrent = false)
+            return
+        }
+        scheduleExistingQueueSeek(mc, index, restartCurrent = false, delayMs = delayMs)
     }
 
     fun playNext(song: Song) {
@@ -288,15 +424,22 @@ class PlaybackController(
         pendingSkipJob?.cancel()
         pendingSkipJob = null
         pendingSkipTargetIndex = null
+        pendingQueueLoad = null
         if (resetLastTap) {
-            lastSkipTapMs = -PlaybackAudioPolicy.SKIP_BURST_THRESHOLD_MS - 1L
+            lastTrackChangeTapMs = -PlaybackAudioPolicy.SKIP_BURST_THRESHOLD_MS - 1L
         }
     }
 
     private fun commitPendingSkipIfAny(mc: MediaController, resumePlay: Boolean) {
-        val targetIdx = pendingSkipTargetIndex ?: return
+        val stagedLoad = pendingQueueLoad
+        val targetIdx = pendingSkipTargetIndex
+        if (stagedLoad == null && targetIdx == null) return
         cancelPendingSkip(resetLastTap = false)
-        if (targetIdx in 0 until mc.mediaItemCount) {
+        if (stagedLoad != null) {
+            commitQueueLoad(mc, stagedLoad.songs, stagedLoad.startIndex, stagedLoad.shuffle, resumePlay)
+            return
+        }
+        if (targetIdx != null && targetIdx in 0 until mc.mediaItemCount) {
             mc.seekTo(targetIdx, 0L)
             if (mc.playbackState == Player.STATE_IDLE) mc.prepare()
             if (resumePlay) mc.play()
@@ -319,8 +462,30 @@ class PlaybackController(
         val mc = controller ?: return
         pendingSeekTargetMs = null
         val now = SystemClock.elapsedRealtime()
-        val elapsed = now - lastSkipTapMs
-        lastSkipTapMs = now
+        val elapsed = now - lastTrackChangeTapMs
+        lastTrackChangeTapMs = now
+
+        val stagedLoad = pendingQueueLoad
+        if (stagedLoad != null) {
+            val decision = PlaybackAudioPolicy.computeRapidSkipStep(
+                currentIndex = stagedLoad.startIndex,
+                itemCount = stagedLoad.songs.size,
+                direction = direction,
+                repeatMode = mc.repeatMode,
+                shuffleEnabled = stagedLoad.shuffle,
+                timeline = null,
+                currentPositionMs = 0L,
+                hasPendingCoalescedSkip = true,
+                elapsedSinceLastSkipMs = elapsed
+            )
+            if (decision != null) {
+                scheduleQueueLoad(stagedLoad.songs, decision.targetIndex, stagedLoad.shuffle, PlaybackAudioPolicy.SKIP_COALESCE_SETTLE_MS)
+                return
+            }
+            commitPendingSkipIfAny(mc, resumePlay = false)
+            if (direction >= 0) mc.seekToNext() else mc.seekToPrevious()
+            return
+        }
 
         val baseIndex = pendingSkipTargetIndex ?: mc.currentMediaItemIndex
         val decision = PlaybackAudioPolicy.computeRapidSkipStep(
@@ -347,36 +512,7 @@ class PlaybackController(
             return
         }
 
-        pendingSkipJob?.cancel()
-        pendingSkipTargetIndex = decision.targetIndex
-
-        val queue = _state.value.queue
-        val targetSong = queue.getOrNull(decision.targetIndex)
-            ?: if (decision.targetIndex in 0 until mc.mediaItemCount) {
-                MediaItemMapper.fromMediaItem(mc.getMediaItemAt(decision.targetIndex))
-            } else {
-                null
-            }
-        val targetDurationMs = targetSong?.durationMs?.takeIf { it > 0L } ?: 0L
-        _state.value = _state.value.copy(
-            currentSong = targetSong ?: _state.value.currentSong,
-            currentIndex = if (decision.targetIndex in queue.indices) decision.targetIndex else _state.value.currentIndex,
-            positionMs = 0L,
-            seekPendingPositionMs = null,
-            durationMs = targetDurationMs,
-            bufferedMs = 0L
-        )
-
-        pendingSkipJob = scope.launch {
-            delay(decision.coalesceDelayMs)
-            val targetIdx = pendingSkipTargetIndex
-            pendingSkipTargetIndex = null
-            pendingSkipJob = null
-            val activeMc = controller ?: return@launch
-            if (targetIdx != null && targetIdx in 0 until activeMc.mediaItemCount) {
-                executeSkipCommit(activeMc, targetIdx, decision.restartCurrent)
-            }
-        }
+        scheduleExistingQueueSeek(mc, decision.targetIndex, decision.restartCurrent, decision.coalesceDelayMs)
     }
 
     fun skipNext() {

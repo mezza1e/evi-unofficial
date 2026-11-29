@@ -815,7 +815,7 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(24.dp))
             Text(
-                text = "Evi Unofficial v1.0.9",
+                text = "Evi Unofficial v1.0.10",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.textMuted
             )

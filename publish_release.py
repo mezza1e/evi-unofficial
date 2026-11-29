@@ -7,9 +7,9 @@ import sys
 
 owner = "mezza1e"
 repo = "evi-unofficial"
-tag_name = "v1.0.9"
-release_title = "Evi Unofficial v1.0.9"
-apk_name = "Evi-Unofficial-1.0.9.apk"
+tag_name = "v1.0.10"
+release_title = "Evi Unofficial v1.0.10"
+apk_name = "Evi-Unofficial-1.0.10.apk"
 apk_path = os.path.join(os.path.dirname(__file__), apk_name)
 
 if not os.path.exists(apk_path):
@@ -47,19 +47,18 @@ headers = {
 }
 
 # 3. Prepare Release Description
-release_body = f"""## 🎵 Evi Unofficial v1.0.9
+release_body = f"""## 🎵 Evi Unofficial v1.0.10
 
-Fixes the lingering silent playback after rapid skipping / switching to playlists (e.g. Liked Songs) AND stops stale autoplay radio requests or error skips from randomly hijacking playback into unrequested songs.
+Fixes mute bugs triggered by clicking songs in quick succession (`playQueue` / `playAtQueueIndex`) combined with rapid skipping, eliminates redundant `AudioTrack` / `MediaCodec` flushes, and closes the zero-PCM watchdog blind spot.
 
 ### 🐛 Root Causes Fixed:
-- 🛡️ **Blocked Stale Autoplay Radio Hijacks (`EviPlaybackService` & `PlaybackAudioPolicy`)**: In-flight `radioFetchJob` (`/api/next`) calls from previous queues or skipped tracks are now immediately cancelled on `TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED` (`playQueue`), track transitions, and repeat toggles, and are strictly gated by `queueGeneration` + active `currentMediaItem.mediaId` checks (`shouldApplyAutoplayRadioResult`) so a slow HTTP radio response can never jump to a random track after you click a song in Liked Songs.
-- 🚫 **Never Skip User Picks into Unrequested Radio on Errors**: `onPlayerError` now attempts a full `ExoPlayer` + `AudioSessionId` rebuild on audio/decoder failures (`isAudioPipelineError`) and refuses to skip from an explicit song selection into an autoplay radio track (`MediaItemMapper.isAutoplay`).
-- 🔊 **Fresh `MediaCodec` + Fresh `AudioSessionId` Isolation (`DefaultRenderersFactory` & `MediaCodecAudioRenderer`)**: Switching playlists/queues after prior skips now forces a fresh audio `MediaCodec` (`DecoderReuseEvaluation.REUSE_RESULT_NO` once per transition/rebuild via `pendingForceFreshDecoder`) and rotates to a fresh `AudioManager.generateAudioSessionId()` so flushed vendor OMX/Codec2 buffers or wedged HAL sessions never carry silence into the next song.
-- 🧠 **Zero-Copy PCM Silence Detection & Full Player Rebuild Recovery (`TeeAudioProcessor` + `PcmActivityTracker`)**: Inspects PCM frames right before `AudioTrack` (`O(1)` once sound starts) and triggers a full `rebuildExoPlayerAndResume()` (new `ExoPlayer`, `MediaCodec`, `DefaultAudioSink`, and OS `audioSessionId` at exact position, capped once per item) if either `AudioTrack` fails to advance (`1,800 ms`) or the decoder outputs sustained all-zero digital silence (`2,500 ms` / `>= 131,072` silent PCM bytes).
-- ⚡ **Human-Paced Burst-Skip Coalescing (`320 ms` / `160 ms`)**: Expanded rapid-tap detection window from `180 ms` to `320 ms` so fast consecutive clicking coalesces seamlessly while single skips remain `0 ms` instant.
+- ⚡ **Unified Rapid Queue & Skip Burst Coalescing (`PlaybackController`)**: Quick sequential taps on songs (`playQueue`, `playAtQueueIndex`) and rapid Next/Previous clicks within `350 ms` now share one unified `180 ms` settle window with `0 ms` instant UI updates (keeping isolated single taps at `0 ms`), preventing `AudioTrackAudioOutput.releaseAudioTrackAsync()` (`20 ms` delayed background teardowns) from piling up in `AudioFlinger`.
+- 🛑 **Removed Mid-Switch `AudioSessionId` & Codec Teardown Churn (`EviPlaybackService`)**: Eliminated asynchronous `exoPlayer.audioSessionId = freshId` mutations inside `onTimelineChanged` (which triggered `reconfigureAndFlush()` on top of `setMediaItems` + `prepare` + `play`) and stopped forcing `MediaCodec` recreation on normal skips, reserving full decoder + OS `audioSessionId` reset cleanly for `rebuildExoPlayerAndResume()`.
+- 🩺 **Fixed Zero-PCM Silence Watchdog Blind Spot & Added `60 ms` Rebuild Settle (`AudioHealthTracker` & `EviPlaybackService`)**: `shouldRecoverForStalledAudioTrack` now also triggers after `2,200 ms` of active `STATE_READY && isPlaying` whenever `observedNonZeroPcm` remains `false` even if `0` bytes reached `DefaultAudioSink` (`!audioTrackInitialized` / pending init retry stall), and `rebuildExoPlayerAndResume()` binds a live player immediately while waiting `60 ms` before `prepare()` so `releaseAudioTrackAsync()` finishes freeing old native `AudioTrack`s first.
+- 🧪 **Expanded Unit & Regression Suite (`52/52` Passing)**: Added tests for unified `playQueue`/`skip` burst coalescing and sustained zero-byte silence detection in `PlaybackAudioPolicyTest`.
 
 ### 🔒 Security & Verification:
-- Built and tested via `./gradlew testDebugUnitTest assembleRelease` (`51/51` unit & ExoPlayer tests passed, `0` skipped).
+- Built and tested via `./gradlew testDebugUnitTest assembleRelease` (`52/52` unit & ExoPlayer tests passed, `0` skipped).
 - **File**: `{apk_name}`
 - **SHA-256 Checksum**:
   `{sha256_hash}`

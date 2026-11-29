@@ -365,7 +365,7 @@ class PlaybackAudioPolicyTest {
             )
         )
 
-        // Human-paced rapid clicking (250ms apart <= 320ms threshold) must coalesce smoothly
+        // Human-paced rapid clicking (300ms apart <= 350ms threshold) must coalesce smoothly
         val humanBurst = PlaybackAudioPolicy.computeRapidSkipStep(
             currentIndex = 1,
             itemCount = 10,
@@ -375,8 +375,49 @@ class PlaybackAudioPolicyTest {
             timeline = null,
             currentPositionMs = 0L,
             hasPendingCoalescedSkip = false,
-            elapsedSinceLastSkipMs = 250L
+            elapsedSinceLastSkipMs = 300L
         )
         assertEquals(PlaybackAudioPolicy.SKIP_COALESCE_SETTLE_MS, humanBurst?.coalesceDelayMs)
+
+        // Unified queue/play burst coalescing keeps single clicks 0ms and rapid taps coalesced
+        assertEquals(0L, PlaybackAudioPolicy.computeBurstCoalesceDelayMs(hasPendingBurst = false, elapsedSinceLastTapMs = 500L))
+        assertEquals(
+            PlaybackAudioPolicy.SKIP_COALESCE_SETTLE_MS,
+            PlaybackAudioPolicy.computeBurstCoalesceDelayMs(hasPendingBurst = false, elapsedSinceLastTapMs = 300L)
+        )
+        assertEquals(
+            PlaybackAudioPolicy.SKIP_COALESCE_SETTLE_MS,
+            PlaybackAudioPolicy.computeBurstCoalesceDelayMs(hasPendingBurst = true, elapsedSinceLastTapMs = 900L)
+        )
+    }
+
+    @Test
+    fun audioHealthTracker_sustainedZeroPcmRecoverEvenWhenAudioTrackNeverInitialized() {
+        val tracker = AudioHealthTracker()
+        tracker.onMediaTransition("muted_zero_bytes_track")
+
+        // Before sustained window elapses, 0 bytes without AudioTrack init is still starting up
+        assertFalse(
+            tracker.shouldRecoverForStalledAudioTrack(
+                playbackState = Player.STATE_READY,
+                isPlaying = true,
+                volume = 1.0f,
+                observedNonZeroPcm = false,
+                observedPcmBytes = 0L,
+                sustainedSilenceCheckElapsed = false
+            )
+        )
+
+        // After 2.2s of active STATE_READY && isPlaying with zero non-zero PCM -> triggers recovery!
+        assertTrue(
+            tracker.shouldRecoverForStalledAudioTrack(
+                playbackState = Player.STATE_READY,
+                isPlaying = true,
+                volume = 1.0f,
+                observedNonZeroPcm = false,
+                observedPcmBytes = 0L,
+                sustainedSilenceCheckElapsed = true
+            )
+        )
     }
 }

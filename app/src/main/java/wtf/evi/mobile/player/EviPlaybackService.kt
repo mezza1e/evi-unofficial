@@ -70,6 +70,7 @@ class EviPlaybackService : MediaSessionService() {
     private var errorRetryJob: Job? = null
     private var audioRecoveryJob: Job? = null
     private var pcmSilenceCheckJob: Job? = null
+    private var rebuildJob: Job? = null
     private val audioHealthTracker = AudioHealthTracker()
     private val pcmActivityTracker = PcmActivityTracker()
     private val pendingForceFreshDecoder = AtomicBoolean(false)
@@ -251,6 +252,7 @@ class EviPlaybackService : MediaSessionService() {
         errorRetryJob?.cancel()
         audioRecoveryJob?.cancel()
         pcmSilenceCheckJob?.cancel()
+        rebuildJob?.cancel()
         trimAutoplayJob?.cancel()
         sleepTimerJob?.cancel()
         cancelPendingRadioFetch()
@@ -330,7 +332,8 @@ class EviPlaybackService : MediaSessionService() {
                     isPlaying = exoPlayer.isPlaying,
                     volume = exoPlayer.volume,
                     observedNonZeroPcm = pcmActivityTracker.observedNonZeroPcm,
-                    observedPcmBytes = pcmActivityTracker.observedPcmBytes
+                    observedPcmBytes = pcmActivityTracker.observedPcmBytes,
+                    sustainedSilenceCheckElapsed = true
                 )
             ) {
                 rebuildExoPlayerAndResume()
@@ -340,11 +343,11 @@ class EviPlaybackService : MediaSessionService() {
 
     /**
      * Tears down a wedged/muted `ExoPlayer`, `MediaCodecAudioRenderer`, `DefaultAudioSink`, and
-     * OS `audioSessionId`, replacing them with a brand-new player and fresh session ID at the exact
-     * queue index and playback position.
+     * OS `audioSessionId`, waiting briefly for `AudioTrackAudioOutput.releaseAudioTrackAsync()` to
+     * finish releasing native AudioFlinger tracks before rebuilding cleanly at the exact position.
      */
     private fun rebuildExoPlayerAndResume() {
-        if (!exoPlayer.playWhenReady || exoPlayer.mediaItemCount == 0) return
+        if (!exoPlayer.playWhenReady || exoPlayer.mediaItemCount == 0 || rebuildJob?.isActive == true) return
         audioHealthTracker.markRecoveryAttempted()
         pcmActivityTracker.reset()
         audioRecoveryJob?.cancel()
@@ -367,6 +370,8 @@ class EviPlaybackService : MediaSessionService() {
         oldPlayer.removeListener(playerListener)
         oldPlayer.release()
 
+        // Bind a live player synchronously so MediaSession/MediaController never touch a released
+        // ExoPlayer during the short wait for AudioTrackAudioOutput.releaseAudioTrackAsync().
         suppressNextRebuildTimeline = true
         suppressNextRebuildTransition = true
         val freshSessionId = PlaybackAudioPolicy.generateFreshAudioSessionId(this)
@@ -378,8 +383,15 @@ class EviPlaybackService : MediaSessionService() {
         newPlayer.repeatMode = repeatMode
         newPlayer.shuffleModeEnabled = shuffleMode
         newPlayer.setMediaItems(items, targetIdx, resumePosMs)
-        newPlayer.prepare()
-        newPlayer.play()
+        newPlayer.playWhenReady = true
+
+        rebuildJob = serviceScope.launch {
+            delay(PlaybackAudioPolicy.PLAYER_REBUILD_RELEASE_WAIT_MS)
+            if (exoPlayer === newPlayer && newPlayer.playbackState == Player.STATE_IDLE) {
+                newPlayer.prepare()
+                newPlayer.play()
+            }
+        }
     }
 
     private fun startSleepTimer(minutes: Int) {
@@ -553,18 +565,12 @@ class EviPlaybackService : MediaSessionService() {
                 }
                 queueGeneration++
                 cancelPendingRadioFetch()
+                rebuildJob?.cancel()
+                rebuildJob = null
                 audioRecoveryJob?.cancel()
                 audioRecoveryJob = null
                 pcmSilenceCheckJob?.cancel()
                 pcmSilenceCheckJob = null
-                pendingForceFreshDecoder.set(true)
-                if (audioHealthTracker.hasHadPriorTransitions()) {
-                    PlaybackAudioPolicy.generateFreshAudioSessionId(this@EviPlaybackService)?.let { freshId ->
-                        if (exoPlayer.audioSessionId != freshId) {
-                            exoPlayer.audioSessionId = freshId
-                        }
-                    }
-                }
             }
         }
 
@@ -655,11 +661,6 @@ class EviPlaybackService : MediaSessionService() {
                 val mediaKey = mediaItem?.mediaId?.takeIf { it.isNotBlank() }
                     ?: mediaItem?.localConfiguration?.uri?.toString()
                 audioHealthTracker.onMediaTransition(mediaKey)
-                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK &&
-                    audioHealthTracker.hasHadPriorTransitions()
-                ) {
-                    pendingForceFreshDecoder.set(true)
-                }
             }
 
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {

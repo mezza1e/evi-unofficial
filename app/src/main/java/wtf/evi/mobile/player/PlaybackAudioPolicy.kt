@@ -19,10 +19,11 @@ import java.nio.ByteBuffer
  */
 object PlaybackAudioPolicy {
     const val AUDIO_HEALTH_CHECK_DELAY_MS = 1_800L
-    const val PCM_SILENCE_CHECK_DELAY_MS = 2_500L
+    const val PCM_SILENCE_CHECK_DELAY_MS = 2_200L
+    const val PLAYER_REBUILD_RELEASE_WAIT_MS = 60L
     const val MIN_SILENT_PCM_BYTES_FOR_STALL = 131_072L // ~0.75s+ of 44.1kHz stereo 16-bit PCM
-    const val SKIP_BURST_THRESHOLD_MS = 320L
-    const val SKIP_COALESCE_SETTLE_MS = 160L
+    const val SKIP_BURST_THRESHOLD_MS = 350L
+    const val SKIP_COALESCE_SETTLE_MS = 180L
     private const val PREVIOUS_RESTART_THRESHOLD_MS = 3_000L
 
     /** Applies defensive ExoPlayer audio defaults to avoid silent offload and gain drift. */
@@ -90,6 +91,19 @@ object PlaybackAudioPolicy {
     )
 
     /**
+     * Returns `0L` for isolated single play/skip clicks and [SKIP_COALESCE_SETTLE_MS] when clicks
+     * arrive within [SKIP_BURST_THRESHOLD_MS] so AudioTrack/MediaCodec are never churned mid-release.
+     */
+    fun computeBurstCoalesceDelayMs(
+        hasPendingBurst: Boolean,
+        elapsedSinceLastTapMs: Long
+    ): Long = if (hasPendingBurst || elapsedSinceLastTapMs in 0L..SKIP_BURST_THRESHOLD_MS) {
+        SKIP_COALESCE_SETTLE_MS
+    } else {
+        0L
+    }
+
+    /**
      * Computes the target queue index and settle delay for next/previous taps.
      * Normal single taps ([elapsedSinceLastSkipMs] > [SKIP_BURST_THRESHOLD_MS]) execute with
      * `coalesceDelayMs = 0L`; rapid burst taps advance UI immediately and coalesce the player
@@ -108,8 +122,7 @@ object PlaybackAudioPolicy {
     ): RapidSkipDecision? {
         if (itemCount <= 0) return null
         val safeCurrent = currentIndex.coerceIn(0, itemCount - 1)
-        val isBurst = hasPendingCoalescedSkip || elapsedSinceLastSkipMs in 0L..SKIP_BURST_THRESHOLD_MS
-        val delayMs = if (isBurst) SKIP_COALESCE_SETTLE_MS else 0L
+        val delayMs = computeBurstCoalesceDelayMs(hasPendingCoalescedSkip, elapsedSinceLastSkipMs)
         val usableTimeline = timeline?.takeIf { !it.isEmpty && it.windowCount == itemCount }
 
         if (direction >= 0) {
@@ -249,13 +262,17 @@ class AudioHealthTracker {
         isPlaying: Boolean,
         volume: Float,
         observedNonZeroPcm: Boolean = true,
-        observedPcmBytes: Long = 0L
+        observedPcmBytes: Long = 0L,
+        sustainedSilenceCheckElapsed: Boolean = false
     ): Boolean {
         if (recoveryAttemptedForCurrentItem) return false
         if (playbackState != Player.STATE_READY || !isPlaying) return false
         if (volume < 0.99f) return true
         if (audioTrackInitialized && !audioPositionAdvancing) return true
-        if (!observedNonZeroPcm && observedPcmBytes >= PlaybackAudioPolicy.MIN_SILENT_PCM_BYTES_FOR_STALL) {
+        if (!observedNonZeroPcm &&
+            (observedPcmBytes >= PlaybackAudioPolicy.MIN_SILENT_PCM_BYTES_FOR_STALL ||
+                sustainedSilenceCheckElapsed)
+        ) {
             return true
         }
         return false
