@@ -4,9 +4,9 @@
 # ==============================================================================
 
 param(
-    [string]$TagName = "v1.0.8",
-    [string]$ReleaseTitle = "Evi Unofficial v1.0.8",
-    [string]$ApkName = "Evi-Unofficial-1.0.8.apk",
+    [string]$TagName = "v1.0.9",
+    [string]$ReleaseTitle = "Evi Unofficial v1.0.9",
+    [string]$ApkName = "Evi-Unofficial-1.0.9.apk",
     [string]$Owner = "mezza1e",
     [string]$Repo = "evi-unofficial"
 )

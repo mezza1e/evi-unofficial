@@ -7,9 +7,9 @@ import sys
 
 owner = "mezza1e"
 repo = "evi-unofficial"
-tag_name = "v1.0.8"
-release_title = "Evi Unofficial v1.0.8"
-apk_name = "Evi-Unofficial-1.0.8.apk"
+tag_name = "v1.0.9"
+release_title = "Evi Unofficial v1.0.9"
+apk_name = "Evi-Unofficial-1.0.9.apk"
 apk_path = os.path.join(os.path.dirname(__file__), apk_name)
 
 if not os.path.exists(apk_path):
@@ -47,17 +47,19 @@ headers = {
 }
 
 # 3. Prepare Release Description
-release_body = f"""## 🎵 Evi Unofficial v1.0.8
+release_body = f"""## 🎵 Evi Unofficial v1.0.9
 
-Removes all built-in Equalizer, Bass Boost, and Virtualizer DSP modes and UI controls so playback runs purely through Media3 ExoPlayer without `android.media.audiofx` / `AudioFlinger` effect-chain interference, while keeping all v1.0.7 rapid-skip coalescing and silent-sink watchdog protections intact.
+Fixes the lingering silent playback after rapid skipping / switching to playlists (e.g. Liked Songs) AND stops stale autoplay radio requests or error skips from randomly hijacking playback into unrequested songs.
 
-### ✨ Changes:
-- 🧹 **Complete Equalizer & DSP Removal**: Removed `EqualizerSheet`, all EQ preset chips and customize buttons across `NowPlayingDialog` (`AudioToolsSheet`), `SongOptionsSheet`, and `SettingsScreen`, along with `EqPreset`, `SettingsStore` EQ state, `MODIFY_AUDIO_SETTINGS` manifest permission, and all `android.media.audiofx.*` (`Equalizer`, `BassBoost`, `Virtualizer`, `AudioEffect`) session hooks in `EviPlaybackService`.
-- 🔊 **Pure Bit-Clean Audio Pipeline**: Playback streams straight from Media3 ExoPlayer (`1.9.4`) to the hardware `AudioTrack` with compressed audio offload disabled (`AUDIO_OFFLOAD_MODE_DISABLED`), unused extension probing disabled, full gain (`1.0f`), burst-skip coalescing, and `AudioHealthTracker` stalled-sink auto-recovery preserved.
-- 🧪 **Clean Test Verification (`48/48` Passing)**: Removed obsolete DSP tests and verified `ModelsAndApiTest`, `PlaybackAudioPolicyTest`, `PlaybackLoopReproductionTest`, `SeekAndSkipStressTest`, and `StressAndPerformanceTest` (including unknown-key migration compatibility in `AppSettings`).
+### 🐛 Root Causes Fixed:
+- 🛡️ **Blocked Stale Autoplay Radio Hijacks (`EviPlaybackService` & `PlaybackAudioPolicy`)**: In-flight `radioFetchJob` (`/api/next`) calls from previous queues or skipped tracks are now immediately cancelled on `TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED` (`playQueue`), track transitions, and repeat toggles, and are strictly gated by `queueGeneration` + active `currentMediaItem.mediaId` checks (`shouldApplyAutoplayRadioResult`) so a slow HTTP radio response can never jump to a random track after you click a song in Liked Songs.
+- 🚫 **Never Skip User Picks into Unrequested Radio on Errors**: `onPlayerError` now attempts a full `ExoPlayer` + `AudioSessionId` rebuild on audio/decoder failures (`isAudioPipelineError`) and refuses to skip from an explicit song selection into an autoplay radio track (`MediaItemMapper.isAutoplay`).
+- 🔊 **Fresh `MediaCodec` + Fresh `AudioSessionId` Isolation (`DefaultRenderersFactory` & `MediaCodecAudioRenderer`)**: Switching playlists/queues after prior skips now forces a fresh audio `MediaCodec` (`DecoderReuseEvaluation.REUSE_RESULT_NO` once per transition/rebuild via `pendingForceFreshDecoder`) and rotates to a fresh `AudioManager.generateAudioSessionId()` so flushed vendor OMX/Codec2 buffers or wedged HAL sessions never carry silence into the next song.
+- 🧠 **Zero-Copy PCM Silence Detection & Full Player Rebuild Recovery (`TeeAudioProcessor` + `PcmActivityTracker`)**: Inspects PCM frames right before `AudioTrack` (`O(1)` once sound starts) and triggers a full `rebuildExoPlayerAndResume()` (new `ExoPlayer`, `MediaCodec`, `DefaultAudioSink`, and OS `audioSessionId` at exact position, capped once per item) if either `AudioTrack` fails to advance (`1,800 ms`) or the decoder outputs sustained all-zero digital silence (`2,500 ms` / `>= 131,072` silent PCM bytes).
+- ⚡ **Human-Paced Burst-Skip Coalescing (`320 ms` / `160 ms`)**: Expanded rapid-tap detection window from `180 ms` to `320 ms` so fast consecutive clicking coalesces seamlessly while single skips remain `0 ms` instant.
 
 ### 🔒 Security & Verification:
-- Built and tested via `./gradlew testDebugUnitTest assembleRelease` (`48/48` unit & ExoPlayer tests passed, `0` skipped).
+- Built and tested via `./gradlew testDebugUnitTest assembleRelease` (`51/51` unit & ExoPlayer tests passed, `0` skipped).
 - **File**: `{apk_name}`
 - **SHA-256 Checksum**:
   `{sha256_hash}`
