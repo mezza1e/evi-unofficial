@@ -7,9 +7,9 @@ import sys
 
 owner = "mezza1e"
 repo = "evi-unofficial"
-tag_name = "v1.0.7"
-release_title = "Evi Unofficial v1.0.7"
-apk_name = "Evi-Unofficial-1.0.7.apk"
+tag_name = "v1.0.8"
+release_title = "Evi Unofficial v1.0.8"
+apk_name = "Evi-Unofficial-1.0.8.apk"
 apk_path = os.path.join(os.path.dirname(__file__), apk_name)
 
 if not os.path.exists(apk_path):
@@ -47,19 +47,17 @@ headers = {
 }
 
 # 3. Prepare Release Description
-release_body = f"""## 🎵 Evi Unofficial v1.0.7
+release_body = f"""## 🎵 Evi Unofficial v1.0.8
 
-Fixes silent / muted track playback when rapidly skipping through songs, hardens AndroidX Media3 `AudioTrack` / `AudioEffect` lifecycle handling, and coalesces burst skip taps cleanly without slowing single skips.
+Removes all built-in Equalizer, Bass Boost, and Virtualizer DSP modes and UI controls so playback runs purely through Media3 ExoPlayer without `android.media.audiofx` / `AudioFlinger` effect-chain interference, while keeping all v1.0.7 rapid-skip coalescing and silent-sink watchdog protections intact.
 
-### 🐛 Root Causes Fixed:
-- 🎛️ **Eliminated `AudioEffect` / `AudioFlinger` Race on Rapid Skips (`PlaybackAudioPolicy` & `EviPlaybackService`)**: Skips broadcasting `ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION` completely when Equalizer, Bass Boost, and Virtualizer are inactive, releases active effect instances on track transitions, and debounces DSP re-attachment (`280ms` after `STATE_READY`) so `AudioEffect` setup never collides with `DefaultAudioSink`'s async `AudioTrack` teardown (`releaseAudioTrackAsync`).
-- 🔊 **Disabled Compressed Audio Offload & Unused Extension Renderer Probing**: Configured `AUDIO_OFFLOAD_MODE_DISABLED`, `EXTENSION_RENDERER_MODE_OFF` (with decoder fallback preserved), `skipSilenceEnabled = false`, and enforced full player gain (`volume = 1.0f`) across transitions so PCM routing never stalls or drops output on rapid codec/sample-rate switches.
-- ⚡ **Burst-Skip Coalescing with 0 ms First-Tap & Instant UI Response (`PlaybackController`)**: First single next/previous tap commits immediately (`0ms`), while rapid consecutive taps update the visible queue track and cover immediately and coalesce player seeks after a `150ms` settle window so `MediaCodec` and `AudioTrack` aren't thrashed mid-flush.
-- 🛡️ **Silent AudioTrack Watchdog & Self-Recovery (`AudioHealthTracker` & `AnalyticsListener`)**: Monitors `onAudioTrackInitialized`, `onAudioPositionAdvancing`, `onAudioSinkError`, `onAudioCodecError`, and unexpected gain drops; automatically tears down stuck effects/sink and re-prepares cleanly (capped at 1 recovery per transition) if PCM output stalls or fails silently.
-- 🧪 **Expanded Regression & Stress Suite (`58/58` Passing)**: Added `PlaybackAudioPolicyTest` (`6` tests) and rapid multi-codec skip stress testing (`SeekAndSkipStressTest`) covering `ExoPlayer` audio safety config, DSP session gating, burst-skip index/shuffle math, and stalled sink recovery.
+### ✨ Changes:
+- 🧹 **Complete Equalizer & DSP Removal**: Removed `EqualizerSheet`, all EQ preset chips and customize buttons across `NowPlayingDialog` (`AudioToolsSheet`), `SongOptionsSheet`, and `SettingsScreen`, along with `EqPreset`, `SettingsStore` EQ state, `MODIFY_AUDIO_SETTINGS` manifest permission, and all `android.media.audiofx.*` (`Equalizer`, `BassBoost`, `Virtualizer`, `AudioEffect`) session hooks in `EviPlaybackService`.
+- 🔊 **Pure Bit-Clean Audio Pipeline**: Playback streams straight from Media3 ExoPlayer (`1.9.4`) to the hardware `AudioTrack` with compressed audio offload disabled (`AUDIO_OFFLOAD_MODE_DISABLED`), unused extension probing disabled, full gain (`1.0f`), burst-skip coalescing, and `AudioHealthTracker` stalled-sink auto-recovery preserved.
+- 🧪 **Clean Test Verification (`48/48` Passing)**: Removed obsolete DSP tests and verified `ModelsAndApiTest`, `PlaybackAudioPolicyTest`, `PlaybackLoopReproductionTest`, `SeekAndSkipStressTest`, and `StressAndPerformanceTest` (including unknown-key migration compatibility in `AppSettings`).
 
 ### 🔒 Security & Verification:
-- Built and tested via `./gradlew testDebugUnitTest assembleRelease` (`58/58` unit & ExoPlayer tests passed, `0` skipped).
+- Built and tested via `./gradlew testDebugUnitTest assembleRelease` (`48/48` unit & ExoPlayer tests passed, `0` skipped).
 - **File**: `{apk_name}`
 - **SHA-256 Checksum**:
   `{sha256_hash}`

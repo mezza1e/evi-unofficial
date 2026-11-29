@@ -63,7 +63,6 @@ import wtf.evi.mobile.player.PlaybackController
 import wtf.evi.mobile.ui.EviViewModel
 import wtf.evi.mobile.ui.components.AddToPlaylistSheet
 import wtf.evi.mobile.ui.components.AuthSheet
-import wtf.evi.mobile.ui.components.EqualizerBottomSheet
 import wtf.evi.mobile.ui.components.MiniPlayer
 import wtf.evi.mobile.ui.components.NowPlayingDialog
 import wtf.evi.mobile.ui.components.RemoveFromPlaylistSheet
@@ -190,7 +189,6 @@ private fun EviRootApp(
     var activePlaylistForOptions by remember { mutableStateOf<Playlist?>(null) }
     var songForPlaylistPicker by remember { mutableStateOf<Song?>(null) }
     var songForRemovePlaylistPicker by remember { mutableStateOf<Song?>(null) }
-    var showGlobalEqualizerSheet by remember { mutableStateOf(false) }
     var pendingPlayAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -505,14 +503,8 @@ private fun EviRootApp(
                                     container.settingsStore.setAudioQuality(q)
                                     playbackController.refreshStreamQuality()
                                 },
-                                onSelectEqPreset = container.settingsStore::setEqPreset,
                                 onSetSleepTimer = playbackController::setSleepTimer,
-                                onToggleAutoplay = container.settingsStore::setAutoplayRadio,
-                                onToggleEq = container.settingsStore::setEqEnabled,
-                                onBandChange = container.settingsStore::setCustomEqBand,
-                                onBassBoostChange = container.settingsStore::setBassBoostStrength,
-                                onVirtualizerChange = container.settingsStore::setVirtualizerStrength,
-                                onResetEq = container.settingsStore::resetEqualizer
+                                onToggleAutoplay = container.settingsStore::setAutoplayRadio
                             )
                         }
                     }
@@ -622,14 +614,8 @@ private fun EviRootApp(
                     container.settingsStore.setAudioQuality(q)
                     playbackController.refreshStreamQuality()
                 },
-                onSelectEqPreset = container.settingsStore::setEqPreset,
                 onSetSleepTimer = playbackController::setSleepTimer,
-                onToggleAutoplayRadio = container.settingsStore::setAutoplayRadio,
-                onToggleEq = container.settingsStore::setEqEnabled,
-                onBandChange = container.settingsStore::setCustomEqBand,
-                onBassBoostChange = container.settingsStore::setBassBoostStrength,
-                onVirtualizerChange = container.settingsStore::setVirtualizerStrength,
-                onResetEq = container.settingsStore::resetEqualizer
+                onToggleAutoplayRadio = container.settingsStore::setAutoplayRadio
             )
         }
 
@@ -684,21 +670,7 @@ private fun EviRootApp(
                         showNowPlaying = false
                         backStack.add(DetailRoute.AlbumRoute(song.albumId))
                     }
-                },
-                onOpenEqualizer = { showGlobalEqualizerSheet = true }
-            )
-        }
-
-        if (showGlobalEqualizerSheet) {
-            EqualizerBottomSheet(
-                settings = settings,
-                onDismiss = { showGlobalEqualizerSheet = false },
-                onToggleEq = container.settingsStore::setEqEnabled,
-                onSelectPreset = container.settingsStore::setEqPreset,
-                onBandChange = container.settingsStore::setCustomEqBand,
-                onBassBoostChange = container.settingsStore::setBassBoostStrength,
-                onVirtualizerChange = container.settingsStore::setVirtualizerStrength,
-                onResetToFlat = container.settingsStore::resetEqualizer
+                }
             )
         }
 

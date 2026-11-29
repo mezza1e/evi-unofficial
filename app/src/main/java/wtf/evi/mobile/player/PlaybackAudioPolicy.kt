@@ -7,16 +7,12 @@ import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
-import wtf.evi.mobile.data.model.AppSettings
-import wtf.evi.mobile.data.model.EqPreset
 
 /**
- * Audio-engine safety configuration, EQ activation gating, burst-skip coalescing math, and
- * silent-AudioTrack watchdog state used across [EviPlaybackService] and [PlaybackController].
+ * Audio-engine safety configuration, burst-skip coalescing math, and silent-AudioTrack watchdog
+ * state used across [EviPlaybackService] and [PlaybackController].
  */
 object PlaybackAudioPolicy {
-    const val EFFECT_SETTLE_DEBOUNCE_MS = 280L
-    const val EFFECT_LIVE_ADJUST_DEBOUNCE_MS = 50L
     const val AUDIO_HEALTH_CHECK_DELAY_MS = 1_800L
     const val SKIP_BURST_THRESHOLD_MS = 180L
     const val SKIP_COALESCE_SETTLE_MS = 150L
@@ -35,44 +31,6 @@ object PlaybackAudioPolicy {
         player.skipSilenceEnabled = false
         player.volume = 1.0f
     }
-
-    /** Returns true when a custom or preset graphic EQ curve should be instantiated. */
-    fun wantsEqualizer(settings: AppSettings): Boolean =
-        settings.eqEnabled && settings.eqPreset != EqPreset.FLAT
-
-    /** Resolves effective normalized BassBoost strength in `[0f, 1f]`. */
-    fun effectiveBassBoostStrength(settings: AppSettings): Float {
-        if (!settings.eqEnabled) return 0f
-        val presetBassBoost = when (settings.eqPreset) {
-            EqPreset.BASS_BOOST -> 0.85f
-            EqPreset.HIP_HOP -> 0.60f
-            EqPreset.ELECTRONIC, EqPreset.DANCE -> 0.55f
-            EqPreset.ROCK -> 0.35f
-            else -> 0f
-        }
-        return maxOf(settings.bassBoostStrength, presetBassBoost).coerceIn(0f, 1f)
-    }
-
-    /** Resolves effective normalized Virtualizer strength in `[0f, 1f]`. */
-    fun effectiveVirtualizerStrength(settings: AppSettings): Float {
-        if (!settings.eqEnabled) return 0f
-        val presetVirtualizer = when (settings.eqPreset) {
-            EqPreset.ELECTRONIC, EqPreset.DANCE -> 0.60f
-            EqPreset.VOCAL, EqPreset.ACOUSTIC -> 0.40f
-            EqPreset.ROCK -> 0.30f
-            else -> 0f
-        }
-        return maxOf(settings.virtualizerStrength, presetVirtualizer).coerceIn(0f, 1f)
-    }
-
-    /**
-     * Returns true only when at least one DSP effect is actually active; avoids broadcasting
-     * unused `AudioEffect` sessions that race with rapid `AudioTrack` teardown on skip bursts.
-     */
-    fun hasActiveAudioEffects(settings: AppSettings): Boolean =
-        wantsEqualizer(settings) ||
-            effectiveBassBoostStrength(settings) > 0.05f ||
-            effectiveVirtualizerStrength(settings) > 0.05f
 
     data class RapidSkipDecision(
         val targetIndex: Int,

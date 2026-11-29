@@ -450,34 +450,11 @@ enum class AudioQuality(val label: String, val badge: String, val queryValue: St
     FAST("Data Saver (Fast)", "FAST", "fast")
 }
 
-enum class EqPreset(val label: String, val bandWeights: List<Float>) {
-    FLAT("Flat", listOf(0f, 0f, 0f, 0f, 0f)),
-    BASS_BOOST("Bass boost", listOf(0.85f, 0.55f, 0f, -0.1f, 0f)),
-    TREBLE_BOOST("Treble boost", listOf(-0.1f, 0f, 0.2f, 0.6f, 0.85f)),
-    VOCAL("Vocal", listOf(-0.35f, 0.1f, 0.65f, 0.55f, 0.15f)),
-    ROCK("Rock", listOf(0.55f, 0.25f, -0.15f, 0.35f, 0.65f)),
-    ELECTRONIC("Electronic", listOf(0.75f, 0.4f, -0.25f, 0.45f, 0.7f)),
-    HIP_HOP("Hip-hop", listOf(0.8f, 0.5f, 0.05f, 0.15f, 0.4f)),
-    POP("Pop", listOf(-0.1f, 0.2f, 0.5f, 0.3f, -0.15f)),
-    ACOUSTIC("Acoustic", listOf(0.35f, 0.15f, 0.3f, 0.45f, 0.25f)),
-    DANCE("Dance", listOf(0.7f, 0.35f, -0.1f, 0.4f, 0.6f)),
-    CLASSICAL("Classical", listOf(0.45f, 0.3f, -0.1f, 0.35f, 0.5f)),
-    JAZZ("Jazz", listOf(0.35f, 0.2f, -0.15f, 0.25f, 0.45f)),
-    R_AND_B("R&B", listOf(0.6f, 0.45f, 0.1f, 0.25f, 0.5f)),
-    LATE_NIGHT("Late night", listOf(-0.25f, 0.2f, 0.45f, 0.25f, -0.2f)),
-    CUSTOM("Custom", listOf(0f, 0f, 0f, 0f, 0f))
-}
-
 @Serializable
 data class AppSettings(
     val theme: AppTheme = AppTheme.EVI_BLACK,
     val accent: AccentColor = AccentColor.COVER,
     val audioQuality: AudioQuality = AudioQuality.HIGH,
-    val eqPreset: EqPreset = EqPreset.FLAT,
-    val eqEnabled: Boolean = true,
-    val customEqBands: List<Float> = listOf(0f, 0f, 0f, 0f, 0f),
-    val bassBoostStrength: Float = 0f,
-    val virtualizerStrength: Float = 0f,
     val autoplayRadio: Boolean = true,
     val recentSearches: List<String> = emptyList()
 )

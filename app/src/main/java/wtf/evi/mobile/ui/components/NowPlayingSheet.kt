@@ -38,10 +38,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -106,7 +104,6 @@ import androidx.media3.common.Player
 import wtf.evi.mobile.data.model.AppSettings
 import wtf.evi.mobile.data.model.AudioQuality
 import wtf.evi.mobile.data.model.EVI_BASE_URL
-import wtf.evi.mobile.data.model.EqPreset
 import wtf.evi.mobile.data.model.LyricsResponse
 import wtf.evi.mobile.data.model.Song
 import wtf.evi.mobile.player.PlaybackUiState
@@ -135,14 +132,8 @@ fun NowPlayingDialog(
     onRemoveFromQueue: (Int) -> Unit,
     onClearUpcomingQueue: () -> Unit,
     onSelectQuality: (AudioQuality) -> Unit,
-    onSelectEqPreset: (EqPreset) -> Unit,
     onSetSleepTimer: (Int) -> Unit,
     onToggleAutoplayRadio: (Boolean) -> Unit,
-    onToggleEq: (Boolean) -> Unit = {},
-    onBandChange: (Int, Float) -> Unit = { _, _ -> },
-    onBassBoostChange: (Float) -> Unit = {},
-    onVirtualizerChange: (Float) -> Unit = {},
-    onResetEq: () -> Unit = {},
     startWithLyrics: Boolean = false
 ) {
     val song = playbackState.currentSong ?: return
@@ -152,7 +143,6 @@ fun NowPlayingDialog(
     var showLyrics by remember(song.id, startWithLyrics) { mutableStateOf(startWithLyrics) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showAudioTools by remember { mutableStateOf(false) }
-    var showEqualizerSheet by remember { mutableStateOf(false) }
 
     val topBg = lerp(colors.background, colors.coverTint, 0.42f)
     val midBg = lerp(colors.background, colors.coverTint, 0.16f)
@@ -561,26 +551,8 @@ fun NowPlayingDialog(
             sleepTimerRemainingMs = sleepTimerRemainingMs,
             onDismiss = { showAudioTools = false },
             onSelectQuality = onSelectQuality,
-            onSelectEqPreset = onSelectEqPreset,
-            onOpenFullEqualizer = {
-                showAudioTools = false
-                showEqualizerSheet = true
-            },
             onSetSleepTimer = onSetSleepTimer,
             onToggleAutoplay = onToggleAutoplayRadio
-        )
-    }
-
-    if (showEqualizerSheet) {
-        EqualizerBottomSheet(
-            settings = settings,
-            onDismiss = { showEqualizerSheet = false },
-            onToggleEq = onToggleEq,
-            onSelectPreset = onSelectEqPreset,
-            onBandChange = onBandChange,
-            onBassBoostChange = onBassBoostChange,
-            onVirtualizerChange = onVirtualizerChange,
-            onResetToFlat = onResetEq
         )
     }
 }
@@ -819,8 +791,6 @@ private fun AudioToolsSheet(
     sleepTimerRemainingMs: Long?,
     onDismiss: () -> Unit,
     onSelectQuality: (AudioQuality) -> Unit,
-    onSelectEqPreset: (EqPreset) -> Unit,
-    onOpenFullEqualizer: () -> Unit,
     onSetSleepTimer: (Int) -> Unit,
     onToggleAutoplay: (Boolean) -> Unit
 ) {
@@ -846,39 +816,6 @@ private fun AudioToolsSheet(
                         selected = settings.audioQuality == q,
                         onClick = { onSelectQuality(q) },
                         label = { Text(q.label) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = colors.accent.copy(alpha = 0.22f),
-                            selectedLabelColor = colors.accent
-                        )
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("Equalizer", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
-                TextButton(onClick = onOpenFullEqualizer) {
-                    Icon(
-                        imageVector = Icons.Rounded.GraphicEq,
-                        contentDescription = null,
-                        tint = colors.accent,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Customize Bands", color = colors.accent, style = MaterialTheme.typography.labelMedium)
-                }
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                EqPreset.entries.forEach { preset ->
-                    FilterChip(
-                        selected = settings.eqPreset == preset,
-                        onClick = { onSelectEqPreset(preset) },
-                        label = { Text(preset.label) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = colors.accent.copy(alpha = 0.22f),
                             selectedLabelColor = colors.accent

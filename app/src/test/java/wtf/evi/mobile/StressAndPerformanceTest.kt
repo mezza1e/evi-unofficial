@@ -297,50 +297,23 @@ class StressAndPerformanceTest {
         assertTrue(fastUrl.contains("quality=fast&direct=1"))
     }
 
-    // --- Stress Test 8: Equalizer Presets, Band Clamping, and AppSettings Persistence ---
+    // --- Stress Test 8: AppSettings Serialization and Unknown-Key Backwards Compatibility ---
     @Test
-    fun equalizerPresetsAndSettingsSerialization() {
+    fun appSettingsSerializationAndLegacyJsonCompatibility() {
         val defaultSettings = wtf.evi.mobile.data.model.AppSettings()
-        assertTrue(defaultSettings.eqEnabled)
-        assertEquals(wtf.evi.mobile.data.model.EqPreset.FLAT, defaultSettings.eqPreset)
-        assertEquals(5, defaultSettings.customEqBands.size)
-        assertEquals(0f, defaultSettings.bassBoostStrength, 0.001f)
-        assertEquals(0f, defaultSettings.virtualizerStrength, 0.001f)
+        assertEquals(wtf.evi.mobile.data.model.AudioQuality.HIGH, defaultSettings.audioQuality)
 
-        // Verify all EqPreset definitions provide exactly 5 band weights between -1.0 and 1.0
-        for (preset in wtf.evi.mobile.data.model.EqPreset.entries) {
-            assertEquals("Preset ${preset.name} must have 5 bands", 5, preset.bandWeights.size)
-            for (weight in preset.bandWeights) {
-                assertTrue("Band weight in $preset must be >= -1.0", weight >= -1.0f)
-                assertTrue("Band weight in $preset must be <= 1.0", weight <= 1.0f)
-            }
-        }
-
-        // Bass boost preset check
-        assertTrue(wtf.evi.mobile.data.model.EqPreset.BASS_BOOST.bandWeights[0] > 0.3f)
-        // Vocal boost mids check
-        assertTrue(wtf.evi.mobile.data.model.EqPreset.VOCAL.bandWeights[2] > 0.2f)
-
-        // Custom Equalizer Settings Serialization
-        val customSettings = defaultSettings.copy(
-            eqEnabled = true,
-            eqPreset = wtf.evi.mobile.data.model.EqPreset.CUSTOM,
-            customEqBands = listOf(0.8f, 0.4f, -0.2f, 0.3f, 0.7f),
-            bassBoostStrength = 0.65f,
-            virtualizerStrength = 0.40f
-        )
-        val serialized = json.encodeToString(wtf.evi.mobile.data.model.AppSettings.serializer(), customSettings)
+        val serialized = json.encodeToString(wtf.evi.mobile.data.model.AppSettings.serializer(), defaultSettings)
         val deserialized = json.decodeFromString<wtf.evi.mobile.data.model.AppSettings>(serialized)
+        assertEquals(defaultSettings, deserialized)
 
-        assertTrue(deserialized.eqEnabled)
-        assertEquals(wtf.evi.mobile.data.model.EqPreset.CUSTOM, deserialized.eqPreset)
-        assertEquals(0.8f, deserialized.customEqBands[0], 0.001f)
-        assertEquals(0.4f, deserialized.customEqBands[1], 0.001f)
-        assertEquals(-0.2f, deserialized.customEqBands[2], 0.001f)
-        assertEquals(0.3f, deserialized.customEqBands[3], 0.001f)
-        assertEquals(0.7f, deserialized.customEqBands[4], 0.001f)
-        assertEquals(0.65f, deserialized.bassBoostStrength, 0.001f)
-        assertEquals(0.40f, deserialized.virtualizerStrength, 0.001f)
+        val legacyJsonWithRemovedKeys = """
+            {"theme":"MIDNIGHT","audioQuality":"LOSSLESS","legacyMode":"custom","legacyGain":0.8,"autoplayRadio":false}
+        """.trimIndent()
+        val parsedLegacy = json.decodeFromString<wtf.evi.mobile.data.model.AppSettings>(legacyJsonWithRemovedKeys)
+        assertEquals(wtf.evi.mobile.data.model.AppTheme.MIDNIGHT, parsedLegacy.theme)
+        assertEquals(wtf.evi.mobile.data.model.AudioQuality.LOSSLESS, parsedLegacy.audioQuality)
+        assertFalse(parsedLegacy.autoplayRadio)
     }
 
     // --- Stress Test 9: WinPhotos Architecture - Image URL Resolution and Fast-Path Dimensions ---
@@ -689,67 +662,6 @@ class StressAndPerformanceTest {
         assertEquals(3, findActiveLineIndex(resolvedFromLrc, 20000L))
     }
 
-    // --- Stress Test 19: Equalizer Preset DSP Gains and Band Math Invariants ---
-    @Test
-    fun equalizerPresetGainsAndDspInvariants() {
-        // Preset-specific audible gain derivation
-        fun deriveEffectiveBassBoost(preset: wtf.evi.mobile.data.model.EqPreset, userStrength: Float): Float {
-            val presetBassBoost = when (preset) {
-                wtf.evi.mobile.data.model.EqPreset.BASS_BOOST -> 0.85f
-                wtf.evi.mobile.data.model.EqPreset.HIP_HOP -> 0.60f
-                wtf.evi.mobile.data.model.EqPreset.ELECTRONIC, wtf.evi.mobile.data.model.EqPreset.DANCE -> 0.55f
-                wtf.evi.mobile.data.model.EqPreset.ROCK -> 0.35f
-                else -> 0f
-            }
-            return maxOf(userStrength, presetBassBoost).coerceIn(0f, 1f)
-        }
-
-        fun deriveEffectiveVirtualizer(preset: wtf.evi.mobile.data.model.EqPreset, userStrength: Float): Float {
-            val presetVirtualizer = when (preset) {
-                wtf.evi.mobile.data.model.EqPreset.ELECTRONIC, wtf.evi.mobile.data.model.EqPreset.DANCE -> 0.60f
-                wtf.evi.mobile.data.model.EqPreset.VOCAL, wtf.evi.mobile.data.model.EqPreset.ACOUSTIC -> 0.40f
-                wtf.evi.mobile.data.model.EqPreset.ROCK -> 0.30f
-                else -> 0f
-            }
-            return maxOf(userStrength, presetVirtualizer).coerceIn(0f, 1f)
-        }
-
-        // Even with user sliders at 0f, BASS_BOOST preset must deliver 0.85f bass boost
-        val bassBoostEffective = deriveEffectiveBassBoost(wtf.evi.mobile.data.model.EqPreset.BASS_BOOST, 0f)
-        assertEquals(0.85f, bassBoostEffective, 0.001f)
-
-        // ELECTRONIC preset must deliver 0.60f virtualizer
-        val electronicVirt = deriveEffectiveVirtualizer(wtf.evi.mobile.data.model.EqPreset.ELECTRONIC, 0f)
-        assertEquals(0.60f, electronicVirt, 0.001f)
-
-        // Band level scaling invariant (minMb = -1500, maxMb = 1500)
-        val minMb = -1500
-        val maxMb = 1500
-        fun computeBandLevelMb(w: Float): Short {
-            val clampedW = w.coerceIn(-1f, 1f)
-            val targetMb = if (clampedW >= 0f) {
-                (clampedW * maxMb).toInt()
-            } else {
-                if (minMb < 0) (clampedW * kotlin.math.abs(minMb)).toInt() else (minMb + (clampedW + 1f) * (maxMb - minMb) / 2f).toInt()
-            }
-            return targetMb.coerceIn(minMb, maxMb).toShort()
-        }
-
-        assertEquals(0.toShort(), computeBandLevelMb(0f))
-        assertEquals(1500.toShort(), computeBandLevelMb(1.0f))
-        assertEquals((-1500).toShort(), computeBandLevelMb(-1.0f))
-        assertEquals(750.toShort(), computeBandLevelMb(0.5f))
-        assertEquals((-750).toShort(), computeBandLevelMb(-0.5f))
-
-        // Ensure all presets have 5 bands and weights within [-1.0f, 1.0f]
-        for (preset in wtf.evi.mobile.data.model.EqPreset.entries) {
-            assertEquals("Preset ${preset.name} must have 5 bands", 5, preset.bandWeights.size)
-            for (weight in preset.bandWeights) {
-                assertTrue("Weight $weight in ${preset.name} must be in [-1, 1]", weight in -1.0f..1.0f)
-            }
-        }
-    }
-
     // --- Stress Test 14: Deep Stress Test of Queue Transitions Under Shuffle and Repeat ---
     @Test
     fun deepStressTestPlaybackQueueTransitionsUnderShuffleAndRepeat() {
@@ -1031,68 +943,6 @@ class StressAndPerformanceTest {
         }
         assertEquals(2, queue.size)
         assertTrue(queue.none { it.second })
-    }
-
-    // --- Stress Test 22: Per-Effect Lazy AudioEffect Allocation & Session Close-Before-Open ---
-    @Test
-    fun perEffectLazyAllocationAvoidsUnusedDspAndClosesPriorBroadcastSession() {
-        var currentSessionId = -1
-        var broadcastSessionId = -1
-        var equalizerAllocated = false
-        var bassBoostAllocated = false
-        var virtualizerAllocated = false
-        val sessionEvents = mutableListOf<String>()
-
-        fun attachSession(sessionId: Int) {
-            if (sessionId <= 0) return
-            if (currentSessionId != sessionId) {
-                if (broadcastSessionId > 0) {
-                    sessionEvents.add("CLOSE:$broadcastSessionId")
-                    broadcastSessionId = -1
-                }
-                equalizerAllocated = false
-                bassBoostAllocated = false
-                virtualizerAllocated = false
-                currentSessionId = sessionId
-            }
-            if (broadcastSessionId != sessionId) {
-                sessionEvents.add("OPEN:$sessionId")
-                broadcastSessionId = sessionId
-            }
-        }
-
-        fun applyEffects(settings: wtf.evi.mobile.data.model.AppSettings) {
-            val wantEq = settings.eqEnabled && settings.eqPreset != wtf.evi.mobile.data.model.EqPreset.FLAT
-            equalizerAllocated = wantEq
-            val bass = if (settings.eqEnabled) settings.bassBoostStrength else 0f
-            bassBoostAllocated = bass > 0.05f
-            val virt = if (settings.eqEnabled) settings.virtualizerStrength else 0f
-            virtualizerAllocated = virt > 0.05f
-        }
-
-        // Track 1 starts with Flat EQ + 0 boost -> NO AudioEffect instances allocated
-        attachSession(101)
-        applyEffects(wtf.evi.mobile.data.model.AppSettings())
-        assertFalse(equalizerAllocated)
-        assertFalse(bassBoostAllocated)
-        assertFalse(virtualizerAllocated)
-
-        // User turns on Rock preset + 30% Bass Boost, Virtualizer still 0 -> only EQ & BassBoost allocated
-        applyEffects(
-            wtf.evi.mobile.data.model.AppSettings(
-                eqEnabled = true,
-                eqPreset = wtf.evi.mobile.data.model.EqPreset.CUSTOM,
-                bassBoostStrength = 0.30f,
-                virtualizerStrength = 0f
-            )
-        )
-        assertTrue(equalizerAllocated)
-        assertTrue(bassBoostAllocated)
-        assertFalse("Unused Virtualizer must stay unallocated!", virtualizerAllocated)
-
-        // Session changes to 202 on skip -> old broadcast 101 must close BEFORE 202 opens
-        attachSession(202)
-        assertEquals(listOf("OPEN:101", "CLOSE:101", "OPEN:202"), sessionEvents)
     }
 
     // --- Stress Test 23: Song-Scoped Error Retry Cancellation Prevents Cross-Song Glitching ---

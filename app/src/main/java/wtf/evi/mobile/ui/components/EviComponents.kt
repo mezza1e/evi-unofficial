@@ -424,7 +424,6 @@ fun SongOptionsSheet(
     onOpenAlbum: () -> Unit,
     onDownload: (() -> Unit)? = null,
     onRemoveDownload: (() -> Unit)? = null,
-    onOpenEqualizer: (() -> Unit)? = null,
     onOpenLyrics: (() -> Unit)? = null
 ) {
     val colors = LocalEviColors.current
@@ -537,13 +536,6 @@ fun SongOptionsSheet(
                     icon = Icons.Rounded.Lyrics,
                     label = "View lyrics",
                     onClick = { onDismiss(); onOpenLyrics() }
-                )
-            }
-            if (onOpenEqualizer != null) {
-                SheetActionItem(
-                    icon = Icons.Rounded.GraphicEq,
-                    label = "Audio Equalizer & Effects",
-                    onClick = { onDismiss(); onOpenEqualizer() }
                 )
             }
             if (song.artistId.isNotBlank()) {

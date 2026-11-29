@@ -32,7 +32,6 @@ import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Downloading
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
@@ -76,14 +75,12 @@ import wtf.evi.mobile.data.model.Artist
 import wtf.evi.mobile.data.model.ArtistArtResponse
 import wtf.evi.mobile.data.model.ArtistDetailResponse
 import wtf.evi.mobile.data.model.AudioQuality
-import wtf.evi.mobile.data.model.EqPreset
 import wtf.evi.mobile.data.model.Playlist
 import wtf.evi.mobile.data.model.Song
 import wtf.evi.mobile.data.model.User
 import wtf.evi.mobile.player.PlaybackUiState
 import wtf.evi.mobile.ui.components.AlbumCard
 import wtf.evi.mobile.ui.components.ArtworkImage
-import wtf.evi.mobile.ui.components.EqualizerBottomSheet
 import wtf.evi.mobile.ui.components.SongRow
 import wtf.evi.mobile.ui.theme.LocalEviColors
 
@@ -653,17 +650,10 @@ fun SettingsScreen(
     onSelectTheme: (AppTheme) -> Unit,
     onSelectAccent: (AccentColor) -> Unit,
     onSelectQuality: (AudioQuality) -> Unit,
-    onSelectEqPreset: (EqPreset) -> Unit,
     onSetSleepTimer: (Int) -> Unit,
-    onToggleAutoplay: (Boolean) -> Unit,
-    onToggleEq: (Boolean) -> Unit = {},
-    onBandChange: (Int, Float) -> Unit = { _, _ -> },
-    onBassBoostChange: (Float) -> Unit = {},
-    onVirtualizerChange: (Float) -> Unit = {},
-    onResetEq: () -> Unit = {}
+    onToggleAutoplay: (Boolean) -> Unit
 ) {
     val colors = LocalEviColors.current
-    var showEqualizerSheet by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -750,49 +740,6 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(18.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column {
-                    Text("Equalizer", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
-                    Text(
-                        text = if (settings.eqEnabled) "${settings.eqPreset.label} mode" else "Equalizer disabled",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary
-                    )
-                }
-                TextButton(onClick = { showEqualizerSheet = true }) {
-                    Icon(
-                        imageVector = Icons.Rounded.GraphicEq,
-                        contentDescription = null,
-                        tint = colors.accent,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Customize", color = colors.accent, style = MaterialTheme.typography.labelMedium)
-                }
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                EqPreset.entries.forEach { preset ->
-                    FilterChip(
-                        selected = settings.eqPreset == preset && settings.eqEnabled,
-                        onClick = {
-                            if (!settings.eqEnabled) onToggleEq(true)
-                            onSelectEqPreset(preset)
-                        },
-                        label = { Text(preset.label) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = colors.accent.copy(alpha = 0.22f),
-                            selectedLabelColor = colors.accent
-                        )
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(18.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -868,23 +815,10 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(24.dp))
             Text(
-                text = "Evi Unofficial v0.1.29",
+                text = "Evi Unofficial v1.0.8",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.textMuted
             )
         }
-    }
-
-    if (showEqualizerSheet) {
-        EqualizerBottomSheet(
-            settings = settings,
-            onDismiss = { showEqualizerSheet = false },
-            onToggleEq = onToggleEq,
-            onSelectPreset = onSelectEqPreset,
-            onBandChange = onBandChange,
-            onBassBoostChange = onBassBoostChange,
-            onVirtualizerChange = onVirtualizerChange,
-            onResetToFlat = onResetEq
-        )
     }
 }

@@ -19,8 +19,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import wtf.evi.mobile.data.model.AppSettings
-import wtf.evi.mobile.data.model.EqPreset
 import wtf.evi.mobile.player.AudioHealthTracker
 import wtf.evi.mobile.player.PlaybackAudioPolicy
 
@@ -48,16 +46,6 @@ class PlaybackAudioPolicyTest {
         } finally {
             player.release()
         }
-    }
-
-    @Test
-    fun hasActiveAudioEffects_gatesSessionBroadcastsWhenEffectsInactive() {
-        assertFalse(PlaybackAudioPolicy.hasActiveAudioEffects(AppSettings(eqEnabled = false, eqPreset = EqPreset.BASS_BOOST, bassBoostStrength = 0.8f)))
-        assertFalse(PlaybackAudioPolicy.hasActiveAudioEffects(AppSettings(eqEnabled = true, eqPreset = EqPreset.FLAT, bassBoostStrength = 0.05f, virtualizerStrength = 0.05f)))
-
-        assertTrue(PlaybackAudioPolicy.hasActiveAudioEffects(AppSettings(eqEnabled = true, eqPreset = EqPreset.ROCK)))
-        assertTrue(PlaybackAudioPolicy.hasActiveAudioEffects(AppSettings(eqEnabled = true, eqPreset = EqPreset.FLAT, bassBoostStrength = 0.1f)))
-        assertTrue(PlaybackAudioPolicy.hasActiveAudioEffects(AppSettings(eqEnabled = true, eqPreset = EqPreset.FLAT, virtualizerStrength = 0.2f)))
     }
 
     @Test

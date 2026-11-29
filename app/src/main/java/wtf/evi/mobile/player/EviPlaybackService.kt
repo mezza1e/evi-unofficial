@@ -4,10 +4,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
-import android.media.audiofx.AudioEffect
-import android.media.audiofx.BassBoost
-import android.media.audiofx.Equalizer
-import android.media.audiofx.Virtualizer
 import android.os.Build
 import android.os.Bundle
 import androidx.annotation.OptIn
@@ -43,8 +39,6 @@ import wtf.evi.mobile.AppContainer
 import wtf.evi.mobile.EviApplication
 import wtf.evi.mobile.MainActivity
 import wtf.evi.mobile.R
-import wtf.evi.mobile.data.model.AppSettings
-import wtf.evi.mobile.data.model.EqPreset
 import wtf.evi.mobile.data.model.Song
 
 @OptIn(UnstableApi::class)
@@ -54,11 +48,6 @@ class EviPlaybackService : MediaSessionService() {
     private lateinit var exoPlayer: ExoPlayer
     private lateinit var sessionPlayer: EviForwardingPlayer
     private var mediaSession: MediaSession? = null
-    private var equalizer: Equalizer? = null
-    private var bassBoost: BassBoost? = null
-    private var virtualizer: Virtualizer? = null
-    private var currentAudioSessionId: Int = C.AUDIO_SESSION_ID_UNSET
-    private var broadcastAudioSessionId: Int = C.AUDIO_SESSION_ID_UNSET
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var radioFetchJob: Job? = null
@@ -66,7 +55,6 @@ class EviPlaybackService : MediaSessionService() {
     private var sleepTimerJob: Job? = null
     private var statsTickJob: Job? = null
     private var errorRetryJob: Job? = null
-    private var effectApplyJob: Job? = null
     private var audioRecoveryJob: Job? = null
     private val audioHealthTracker = AudioHealthTracker()
     private var accumulatedListenMs: Long = 0L
@@ -152,14 +140,6 @@ class EviPlaybackService : MediaSessionService() {
                 refreshCustomLayout()
             }
         }
-        serviceScope.launch {
-            container.settingsStore.settings.collectLatest { settings ->
-                scheduleEqualizerApply(
-                    settings = settings,
-                    debounceMs = PlaybackAudioPolicy.EFFECT_LIVE_ADJUST_DEBOUNCE_MS
-                )
-            }
-        }
 
         startTelemetryLoop()
     }
@@ -178,14 +158,12 @@ class EviPlaybackService : MediaSessionService() {
     override fun onDestroy() {
         flushListenStats()
         errorRetryJob?.cancel()
-        effectApplyJob?.cancel()
         audioRecoveryJob?.cancel()
         trimAutoplayJob?.cancel()
         sleepTimerJob?.cancel()
         radioFetchJob?.cancel()
         statsTickJob?.cancel()
         serviceScope.cancel()
-        releaseAudioEffects()
         mediaSession?.release()
         mediaSession = null
         exoPlayer.removeAnalyticsListener(audioHealthListener)
@@ -193,37 +171,6 @@ class EviPlaybackService : MediaSessionService() {
         exoPlayer.release()
         EviMediaSourceSupport.clearAllTransientCaches()
         super.onDestroy()
-    }
-
-    private fun closeBroadcastAudioSession() {
-        if (broadcastAudioSessionId != C.AUDIO_SESSION_ID_UNSET && broadcastAudioSessionId > 0) {
-            runCatching {
-                val closeIntent = Intent(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION).apply {
-                    putExtra(AudioEffect.EXTRA_AUDIO_SESSION, broadcastAudioSessionId)
-                    putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName)
-                }
-                sendBroadcast(closeIntent)
-            }
-        }
-        broadcastAudioSessionId = C.AUDIO_SESSION_ID_UNSET
-    }
-
-    private fun releaseEffectInstances() {
-        runCatching { equalizer?.enabled = false }
-        runCatching { equalizer?.release() }
-        runCatching { bassBoost?.enabled = false }
-        runCatching { bassBoost?.release() }
-        runCatching { virtualizer?.enabled = false }
-        runCatching { virtualizer?.release() }
-        equalizer = null
-        bassBoost = null
-        virtualizer = null
-    }
-
-    private fun releaseAudioEffects() {
-        closeBroadcastAudioSession()
-        releaseEffectInstances()
-        currentAudioSessionId = C.AUDIO_SESSION_ID_UNSET
     }
 
     private fun ensureNotificationChannel() {
@@ -259,48 +206,6 @@ class EviPlaybackService : MediaSessionService() {
         session.setCustomLayout(listOf(likeButton))
     }
 
-    private fun attachAudioSession(audioSessionId: Int) {
-        if (audioSessionId == C.AUDIO_SESSION_ID_UNSET || audioSessionId <= 0) return
-        if (currentAudioSessionId != audioSessionId) {
-            closeBroadcastAudioSession()
-            releaseEffectInstances()
-            currentAudioSessionId = audioSessionId
-        }
-        if (broadcastAudioSessionId != audioSessionId) {
-            runCatching {
-                val openIntent = Intent(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION).apply {
-                    putExtra(AudioEffect.EXTRA_AUDIO_SESSION, audioSessionId)
-                    putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName)
-                    putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
-                }
-                sendBroadcast(openIntent)
-            }
-            broadcastAudioSessionId = audioSessionId
-        }
-    }
-
-    /**
-     * Debounces DSP attachment across rapid track skips so `Equalizer`/`AudioEffect` handles and
-     * control-session broadcasts never collide with `DefaultAudioSink.releaseAudioTrackAsync()`.
-     */
-    private fun scheduleEqualizerApply(
-        settings: AppSettings = container.settingsStore.settings.value,
-        debounceMs: Long = PlaybackAudioPolicy.EFFECT_SETTLE_DEBOUNCE_MS
-    ) {
-        effectApplyJob?.cancel()
-        effectApplyJob = null
-        if (!PlaybackAudioPolicy.hasActiveAudioEffects(settings)) {
-            releaseAudioEffects()
-            return
-        }
-        effectApplyJob = serviceScope.launch {
-            if (debounceMs > 0L) delay(debounceMs)
-            if (exoPlayer.playbackState == Player.STATE_READY) {
-                applyEqualizerSettings(container.settingsStore.settings.value)
-            }
-        }
-    }
-
     private fun scheduleAudioHealthCheck() {
         audioRecoveryJob?.cancel()
         audioRecoveryJob = serviceScope.launch {
@@ -319,11 +224,8 @@ class EviPlaybackService : MediaSessionService() {
     private fun recoverMutedAudioOutput() {
         if (!exoPlayer.playWhenReady || exoPlayer.mediaItemCount == 0) return
         audioHealthTracker.markRecoveryAttempted()
-        effectApplyJob?.cancel()
-        effectApplyJob = null
         audioRecoveryJob?.cancel()
         audioRecoveryJob = null
-        releaseAudioEffects()
 
         val resumePosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
         PlaybackAudioPolicy.configureExoPlayerAudioSafety(exoPlayer)
@@ -331,106 +233,6 @@ class EviPlaybackService : MediaSessionService() {
         exoPlayer.seekTo(resumePosMs)
         exoPlayer.prepare()
         exoPlayer.play()
-    }
-
-    private fun applyBandLevels(eq: Equalizer, range: ShortArray, weights: List<Float>) {
-        val minMb = range[0].toInt()
-        val maxMb = range[1].toInt()
-        val bands = eq.numberOfBands.toInt()
-        for (b in 0 until bands) {
-            val idx = if (weights.size <= 1) 0 else {
-                ((b.toFloat() / (bands - 1).coerceAtLeast(1)) * (weights.size - 1))
-                    .toInt()
-                    .coerceIn(0, weights.size - 1)
-            }
-            val w = weights.getOrElse(idx) { 0f }.coerceIn(-1f, 1f)
-            val targetMb = if (w >= 0f) {
-                (w * maxMb).toInt()
-            } else {
-                if (minMb < 0) (w * kotlin.math.abs(minMb)).toInt() else (minMb + (w + 1f) * (maxMb - minMb) / 2f).toInt()
-            }
-            val clamped = targetMb.coerceIn(minMb, maxMb).toShort()
-            runCatching { eq.setBandLevel(b.toShort(), clamped) }
-        }
-    }
-
-    private fun applyEqualizerSettings(settings: AppSettings) {
-        if (!PlaybackAudioPolicy.hasActiveAudioEffects(settings)) {
-            releaseAudioEffects()
-            return
-        }
-        val sessionId = exoPlayer.audioSessionId.takeIf { it != C.AUDIO_SESSION_ID_UNSET && it > 0 }
-            ?: currentAudioSessionId.takeIf { it != C.AUDIO_SESSION_ID_UNSET && it > 0 }
-            ?: return
-
-        attachAudioSession(sessionId)
-
-        // 1. Equalizer: allocate ONLY when non-flat & enabled so unused DSP chains never degrade audio
-        if (PlaybackAudioPolicy.wantsEqualizer(settings)) {
-            runCatching {
-                val eq = equalizer ?: Equalizer(0, sessionId).also { equalizer = it }
-                val range = eq.bandLevelRange
-                if (settings.eqPreset != EqPreset.CUSTOM) {
-                    val numPresets = runCatching { eq.numberOfPresets.toInt() }.getOrDefault(0)
-                    var matchedPresetIndex: Short = -1
-                    for (p in 0 until numPresets) {
-                        val pName = runCatching { eq.getPresetName(p.toShort()) }.getOrNull() ?: continue
-                        if (pName.equals(settings.eqPreset.label, ignoreCase = true) ||
-                            pName.replace(" ", "").equals(settings.eqPreset.name.replace("_", ""), ignoreCase = true)
-                        ) {
-                            matchedPresetIndex = p.toShort()
-                            break
-                        }
-                    }
-                    if (matchedPresetIndex >= 0) {
-                        runCatching { eq.usePreset(matchedPresetIndex) }
-                    } else {
-                        applyBandLevels(eq, range, settings.eqPreset.bandWeights)
-                    }
-                } else {
-                    applyBandLevels(eq, range, settings.customEqBands)
-                }
-                eq.enabled = true
-            }
-        } else {
-            runCatching { equalizer?.enabled = false }
-            runCatching { equalizer?.release() }
-            equalizer = null
-        }
-
-        // 2. Bass Boost: allocate ONLY when gain > 5%
-        val effectiveBassBoost = PlaybackAudioPolicy.effectiveBassBoostStrength(settings)
-        if (effectiveBassBoost > 0.05f) {
-            runCatching {
-                val bb = bassBoost ?: BassBoost(0, sessionId).also { bassBoost = it }
-                if (bb.strengthSupported) {
-                    val strength = (effectiveBassBoost * 1000).toInt().toShort()
-                    bb.setStrength(strength)
-                    bb.enabled = true
-                }
-            }
-        } else {
-            runCatching { bassBoost?.enabled = false }
-            runCatching { bassBoost?.release() }
-            bassBoost = null
-        }
-
-        // 3. Surround Virtualizer: allocate ONLY when gain > 5%
-        val effectiveVirtualizer = PlaybackAudioPolicy.effectiveVirtualizerStrength(settings)
-        if (effectiveVirtualizer > 0.05f) {
-            runCatching {
-                val vz = virtualizer ?: Virtualizer(0, sessionId).also { virtualizer = it }
-                if (vz.strengthSupported) {
-                    val strength = (effectiveVirtualizer * 1000).toInt().toShort()
-                    vz.setStrength(strength)
-                    vz.enabled = true
-                }
-            }
-        } else {
-            runCatching { virtualizer?.enabled = false }
-            runCatching { virtualizer?.release() }
-            virtualizer = null
-        }
     }
 
     private fun startSleepTimer(minutes: Int) {
@@ -579,22 +381,6 @@ class EviPlaybackService : MediaSessionService() {
     private val playerListener = object : Player.Listener {
         private var errorRetryCount = 0
 
-        override fun onAudioSessionIdChanged(audioSessionId: Int) {
-            if (audioSessionId == C.AUDIO_SESSION_ID_UNSET || audioSessionId <= 0) return
-            val settings = container.settingsStore.settings.value
-            if (!PlaybackAudioPolicy.hasActiveAudioEffects(settings)) {
-                releaseAudioEffects()
-                return
-            }
-            if (audioSessionId != currentAudioSessionId) {
-                releaseEffectInstances()
-                scheduleEqualizerApply(
-                    settings = settings,
-                    debounceMs = PlaybackAudioPolicy.EFFECT_SETTLE_DEBOUNCE_MS
-                )
-            }
-        }
-
         override fun onRepeatModeChanged(repeatMode: Int) {
             trimAutoplayJob?.cancel()
             trimAutoplayJob = null
@@ -621,26 +407,11 @@ class EviPlaybackService : MediaSessionService() {
                     errorRetryJob = null
                     if (exoPlayer.volume < 0.99f) exoPlayer.volume = 1.0f
                     exoPlayer.skipSilenceEnabled = false
-                    val settings = container.settingsStore.settings.value
-                    val sessionId = exoPlayer.audioSessionId
-                    if (PlaybackAudioPolicy.hasActiveAudioEffects(settings) &&
-                        sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0 &&
-                        (broadcastAudioSessionId != sessionId || currentAudioSessionId != sessionId)
-                    ) {
-                        scheduleEqualizerApply(
-                            settings = settings,
-                            debounceMs = PlaybackAudioPolicy.EFFECT_SETTLE_DEBOUNCE_MS
-                        )
-                    } else if (!PlaybackAudioPolicy.hasActiveAudioEffects(settings)) {
-                        releaseAudioEffects()
-                    }
                     if (audioHealthTracker.audioTrackInitialized && !audioHealthTracker.audioPositionAdvancing) {
                         scheduleAudioHealthCheck()
                     }
                 }
                 Player.STATE_BUFFERING, Player.STATE_IDLE, Player.STATE_ENDED -> {
-                    effectApplyJob?.cancel()
-                    effectApplyJob = null
                     audioRecoveryJob?.cancel()
                     audioRecoveryJob = null
                 }
@@ -672,8 +443,6 @@ class EviPlaybackService : MediaSessionService() {
             errorRetryJob?.cancel()
             errorRetryJob = null
             errorRetryCount = 0
-            effectApplyJob?.cancel()
-            effectApplyJob = null
             audioRecoveryJob?.cancel()
             audioRecoveryJob = null
 
@@ -684,11 +453,6 @@ class EviPlaybackService : MediaSessionService() {
                 val mediaKey = mediaItem?.mediaId?.takeIf { it.isNotBlank() }
                     ?: mediaItem?.localConfiguration?.uri?.toString()
                 audioHealthTracker.onMediaTransition(mediaKey)
-                releaseEffectInstances()
-                if (!PlaybackAudioPolicy.hasActiveAudioEffects(container.settingsStore.settings.value)) {
-                    closeBroadcastAudioSession()
-                    currentAudioSessionId = C.AUDIO_SESSION_ID_UNSET
-                }
             }
 
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
@@ -887,8 +651,6 @@ class EviPlaybackService : MediaSessionService() {
             if (mediaItemCount <= 0) return
             errorRetryJob?.cancel()
             errorRetryJob = null
-            effectApplyJob?.cancel()
-            effectApplyJob = null
             audioRecoveryJob?.cancel()
             audioRecoveryJob = null
             if (exoPlayer.volume < 0.99f) exoPlayer.volume = 1.0f
@@ -920,8 +682,6 @@ class EviPlaybackService : MediaSessionService() {
             if (mediaItemCount <= 0) return
             errorRetryJob?.cancel()
             errorRetryJob = null
-            effectApplyJob?.cancel()
-            effectApplyJob = null
             audioRecoveryJob?.cancel()
             audioRecoveryJob = null
             if (exoPlayer.volume < 0.99f) exoPlayer.volume = 1.0f
