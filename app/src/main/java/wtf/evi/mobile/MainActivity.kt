@@ -573,6 +573,7 @@ private fun EviRootApp(
                             onOpenArtist = { art -> backStack.add(DetailRoute.ArtistRoute(art.id, art.name)) },
                             onCreatePlaylist = { name -> scope.launch { container.createPlaylist(name) } },
                             onImportPlaylistUrl = vm::importPlaylistUrl,
+                            onCancelPlaylistImport = vm::cancelPlaylistImport,
                             onPlaySongs = ::playWithAuthCheck,
                             onToggleLike = { container.toggleLike(it) },
                             onMoreSong = { songForOptions = it },

@@ -48,6 +48,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -79,8 +80,10 @@ import wtf.evi.mobile.data.model.Song
 import wtf.evi.mobile.data.model.User
 import wtf.evi.mobile.data.model.WeeklyPlaylist
 import wtf.evi.mobile.data.network.EviApiClient
+import wtf.evi.mobile.data.network.ImportProgress
 import wtf.evi.mobile.player.PlaybackUiState
 import wtf.evi.mobile.ui.HomeUiState
+import wtf.evi.mobile.ui.PlaylistImportOutcome
 import wtf.evi.mobile.ui.SearchUiState
 import wtf.evi.mobile.ui.components.AlbumCard
 import wtf.evi.mobile.ui.components.ArtistCircleCard
@@ -812,7 +815,8 @@ fun LibraryScreen(
     onOpenPlaylist: (Playlist) -> Unit,
     onOpenArtist: (Artist) -> Unit,
     onCreatePlaylist: (String) -> Unit,
-    onImportPlaylistUrl: (String, (String) -> Unit) -> Unit,
+    onImportPlaylistUrl: (String, (ImportProgress) -> Unit, (PlaylistImportOutcome) -> Unit) -> Unit,
+    onCancelPlaylistImport: () -> Unit = {},
     onPlaySongs: (List<Song>, Int, Boolean) -> Unit,
     onToggleLike: (Song) -> Unit,
     onMoreSong: (Song) -> Unit,
@@ -1207,24 +1211,54 @@ fun LibraryScreen(
     if (showImportDialog) {
         var url by remember { mutableStateOf("") }
         var importing by remember { mutableStateOf(false) }
+        var importProgressFraction by remember { mutableStateOf<Float?>(null) }
+        var importedPlaylist by remember { mutableStateOf<Playlist?>(null) }
         AlertDialog(
-            onDismissRequest = { if (!importing) showImportDialog = false },
+            onDismissRequest = {
+                if (!importing) {
+                    importFeedback = null
+                    importedPlaylist = null
+                    showImportDialog = false
+                }
+            },
             containerColor = colors.surfaceElevated,
             title = { Text("Import playlist", color = colors.textPrimary) },
             text = {
                 Column {
                     Text(
-                        "Paste a public playlist or album link from Spotify, Apple Music, Deezer or YouTube.",
+                        "Paste a public Spotify playlist, album, or track link (or Apple Music, Deezer, YouTube link).",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textSecondary
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     OutlinedTextField(
                         value = url,
-                        onValueChange = { url = it },
-                        placeholder = { Text("https://...") },
+                        onValueChange = {
+                            url = it
+                            importedPlaylist = null
+                        },
+                        enabled = !importing,
+                        placeholder = { Text("https://open.spotify.com/playlist/...") },
                         singleLine = true
                     )
+                    if (importing) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        val progress = importProgressFraction
+                        if (progress != null) {
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = colors.accent,
+                                trackColor = colors.surface
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth(),
+                                color = colors.accent,
+                                trackColor = colors.surface
+                            )
+                        }
+                    }
                     if (!importFeedback.isNullOrBlank()) {
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(importFeedback.orEmpty(), color = colors.accent, style = MaterialTheme.typography.bodyMedium)
@@ -1232,23 +1266,70 @@ fun LibraryScreen(
                 }
             },
             confirmButton = {
-                TextButton(
-                    enabled = !importing && url.isNotBlank(),
-                    onClick = {
-                        importing = true
-                        importFeedback = "Reading playlist..."
-                        onImportPlaylistUrl(url.trim()) { msg ->
-                            importing = false
-                            importFeedback = msg
+                val readyPlaylist = importedPlaylist
+                if (!importing && readyPlaylist != null) {
+                    TextButton(
+                        onClick = {
+                            importFeedback = null
+                            importedPlaylist = null
+                            showImportDialog = false
+                            onOpenPlaylist(readyPlaylist)
                         }
-                    }
-                ) { Text(if (importing) "Importing..." else "Import", color = colors.accent) }
+                    ) { Text("Open playlist", color = colors.accent) }
+                } else {
+                    TextButton(
+                        enabled = !importing && url.isNotBlank(),
+                        onClick = {
+                            importing = true
+                            importedPlaylist = null
+                            importProgressFraction = null
+                            importFeedback = "Reading playlist..."
+                            onImportPlaylistUrl(
+                                url.trim(),
+                                { progress ->
+                                    when (progress) {
+                                        ImportProgress.Reading -> {
+                                            importProgressFraction = null
+                                            importFeedback = "Reading playlist..."
+                                        }
+                                        is ImportProgress.Matching -> {
+                                            importProgressFraction = if (progress.total > 0) {
+                                                (progress.completed.toFloat() / progress.total).coerceIn(0f, 1f)
+                                            } else null
+                                            importFeedback = "Matching songs (${progress.completed}/${progress.total})..."
+                                        }
+                                        is ImportProgress.Saving -> {
+                                            importProgressFraction = 1f
+                                            importFeedback = "Saving ${progress.matched} songs..."
+                                        }
+                                    }
+                                },
+                                { outcome ->
+                                    importing = false
+                                    importProgressFraction = null
+                                    importFeedback = outcome.message
+                                    importedPlaylist = outcome.playlist
+                                }
+                            )
+                        }
+                    ) { Text(if (importing) "Importing..." else "Import", color = colors.accent) }
+                }
             },
             dismissButton = {
-                TextButton(enabled = !importing, onClick = {
-                    importFeedback = null
-                    showImportDialog = false
-                }) { Text("Close") }
+                TextButton(
+                    onClick = {
+                        if (importing) {
+                            onCancelPlaylistImport()
+                            importing = false
+                            importProgressFraction = null
+                            importFeedback = "Import canceled."
+                        } else {
+                            importFeedback = null
+                            importedPlaylist = null
+                            showImportDialog = false
+                        }
+                    }
+                ) { Text(if (importing) "Cancel" else "Close") }
             }
         )
     }

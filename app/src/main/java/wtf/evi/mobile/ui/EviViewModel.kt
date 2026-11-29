@@ -3,6 +3,7 @@ package wtf.evi.mobile.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -21,8 +22,10 @@ import wtf.evi.mobile.data.model.ArtistArtResponse
 import wtf.evi.mobile.data.model.ArtistDetailResponse
 import wtf.evi.mobile.data.model.LyricsResponse
 import wtf.evi.mobile.data.model.Mix
+import wtf.evi.mobile.data.model.Playlist
 import wtf.evi.mobile.data.model.Song
 import wtf.evi.mobile.data.model.WeeklyPlaylist
+import wtf.evi.mobile.data.network.ImportProgress
 import java.io.File
 
 @Serializable
@@ -34,6 +37,11 @@ data class CachedHomePayload(
     val discoverWeekly: WeeklyPlaylist? = null,
     val releaseRadar: WeeklyPlaylist? = null,
     val recommendations: List<Song> = emptyList()
+)
+
+data class PlaylistImportOutcome(
+    val message: String,
+    val playlist: Playlist? = null
 )
 
 data class HomeUiState(
@@ -295,21 +303,50 @@ class EviViewModel(val container: AppContainer) : ViewModel() {
     suspend fun loadMixSongs(index: Int): List<Song> =
         container.apiClient.getMixSongs(index)
 
-    fun importPlaylistUrl(url: String, onDone: (String) -> Unit) {
-        viewModelScope.launch {
-            val res = runCatching { container.apiClient.importPlaylist(url) }
-            res.onSuccess { imp ->
-                if (!imp.error.isNullOrBlank()) {
-                    onDone(imp.error)
-                } else if (imp.tracks.isEmpty()) {
-                    onDone(imp.warning ?: "No matching songs found")
-                } else {
-                    val name = imp.name?.takeIf { it.isNotBlank() } ?: "Imported Playlist"
-                    container.createPlaylist(name, imp.tracks)
-                    onDone("Imported ${imp.tracks.size} songs into \"$name\"")
+    private var importJob: Job? = null
+
+    fun cancelPlaylistImport() {
+        importJob?.cancel()
+        importJob = null
+    }
+
+    fun importPlaylistUrl(
+        url: String,
+        onProgress: (ImportProgress) -> Unit = {},
+        onDone: (PlaylistImportOutcome) -> Unit
+    ) {
+        importJob?.cancel()
+        importJob = viewModelScope.launch {
+            try {
+                val imported = container.apiClient.importPlaylistFromUrl(
+                    rawUrl = url,
+                    onProgress = { progress ->
+                        viewModelScope.launch { onProgress(progress) }
+                    }
+                )
+                if (imported.matchedSongs.isEmpty()) {
+                    val emptyMsg = imported.warning?.takeIf { it.isNotBlank() }
+                        ?: "No matching songs found across ${imported.totalTracks} tracks."
+                    onDone(PlaylistImportOutcome(message = emptyMsg))
+                    return@launch
                 }
-            }.onFailure { err ->
-                onDone(err.message ?: "Import failed")
+
+                onProgress(ImportProgress.Saving(imported.matchedSongs.size, imported.totalTracks))
+                val saveRes = container.createPlaylistResult(imported.playlistName, imported.matchedSongs)
+                saveRes.onSuccess { playlist ->
+                    val summary = if (imported.unmatchedCount > 0) {
+                        "Imported ${imported.matchedSongs.size} of ${imported.totalTracks} songs into \"${playlist.name}\" (${imported.unmatchedCount} couldn't be matched)."
+                    } else {
+                        "Imported ${imported.matchedSongs.size} ${if (imported.matchedSongs.size == 1) "song" else "songs"} into \"${playlist.name}\"."
+                    }
+                    onDone(PlaylistImportOutcome(message = summary, playlist = playlist))
+                }.onFailure { err ->
+                    onDone(PlaylistImportOutcome(message = err.message ?: "Couldn't save imported playlist."))
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (err: Throwable) {
+                onDone(PlaylistImportOutcome(message = err.message ?: "Import failed"))
             }
         }
     }

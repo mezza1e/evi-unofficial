@@ -7,9 +7,9 @@ import sys
 
 owner = "mezza1e"
 repo = "evi-unofficial"
-tag_name = "v1.0.10"
-release_title = "Evi Unofficial v1.0.10"
-apk_name = "Evi-Unofficial-1.0.10.apk"
+tag_name = "v1.0.11"
+release_title = "Evi Unofficial v1.0.11"
+apk_name = "Evi-Unofficial-1.0.11.apk"
 apk_path = os.path.join(os.path.dirname(__file__), apk_name)
 
 if not os.path.exists(apk_path):
@@ -47,18 +47,18 @@ headers = {
 }
 
 # 3. Prepare Release Description
-release_body = f"""## 🎵 Evi Unofficial v1.0.10
+release_body = f"""## 🎵 Evi Unofficial v1.0.11
 
-Fixes mute bugs triggered by clicking songs in quick succession (`playQueue` / `playAtQueueIndex`) combined with rapid skipping, eliminates redundant `AudioTrack` / `MediaCodec` flushes, and closes the zero-PCM watchdog blind spot.
+Fixes broken Spotify playlist importing by implementing Evi's full two-stage playlist import & catalog track matching pipeline, canonical Spotify URL/URI/shortlink handling, public Spotify embed fallback, and live import progress controls.
 
 ### 🐛 Root Causes Fixed:
-- ⚡ **Unified Rapid Queue & Skip Burst Coalescing (`PlaybackController`)**: Quick sequential taps on songs (`playQueue`, `playAtQueueIndex`) and rapid Next/Previous clicks within `350 ms` now share one unified `180 ms` settle window with `0 ms` instant UI updates (keeping isolated single taps at `0 ms`), preventing `AudioTrackAudioOutput.releaseAudioTrackAsync()` (`20 ms` delayed background teardowns) from piling up in `AudioFlinger`.
-- 🛑 **Removed Mid-Switch `AudioSessionId` & Codec Teardown Churn (`EviPlaybackService`)**: Eliminated asynchronous `exoPlayer.audioSessionId = freshId` mutations inside `onTimelineChanged` (which triggered `reconfigureAndFlush()` on top of `setMediaItems` + `prepare` + `play`) and stopped forcing `MediaCodec` recreation on normal skips, reserving full decoder + OS `audioSessionId` reset cleanly for `rebuildExoPlayerAndResume()`.
-- 🩺 **Fixed Zero-PCM Silence Watchdog Blind Spot & Added `60 ms` Rebuild Settle (`AudioHealthTracker` & `EviPlaybackService`)**: `shouldRecoverForStalledAudioTrack` now also triggers after `2,200 ms` of active `STATE_READY && isPlaying` whenever `observedNonZeroPcm` remains `false` even if `0` bytes reached `DefaultAudioSink` (`!audioTrackInitialized` / pending init retry stall), and `rebuildExoPlayerAndResume()` binds a live player immediately while waiting `60 ms` before `prepare()` so `releaseAudioTrackAsync()` finishes freeing old native `AudioTrack`s first.
-- 🧪 **Expanded Unit & Regression Suite (`52/52` Passing)**: Added tests for unified `playQueue`/`skip` burst coalescing and sustained zero-byte silence detection in `PlaybackAudioPolicyTest`.
+- 🔗 **Two-Stage `/api/import` + Catalog Matching Pipeline (`Models.kt`, `PlaylistImporter.kt`, `EviApiClient.kt`)**: Fixed `ImportResponse` to decode unresolved `ImportedTrack` metadata (`title`, `artist`, `album`, `duration`, `artists`, `isrc`, `external_ids`, optional `song`) instead of empty-ID `Song` shells, and implemented concurrent 6-worker `/api/search` matching (`PlaylistImportMatcher.matchTracks`) with `429 Retry-After` + `5xx` backoff, 3s retry pass, simplified fallback queries, variant/remaster/duration/ISRC scoring (`bestImportMatch`), and `dedupeImportSongs` deduplication.
+- 🎧 **Spotify Link Normalization & Public Embed Fallback (`SpotifyUrlHelper`, `SpotifyEmbedParser`, `EviApiClient.kt`)**: Extracts and canonicalizes `spotify:playlist:` / `spotify:album:` / `spotify:track:` URIs, `/intl-xx/` and `/embed/` links, share-sheet text, and `spotify.link` / `spoti.fi` mobile shortlink redirects; falls back directly to public `open.spotify.com/embed/...` `__NEXT_DATA__` tracklists when non-auth upstream `/api/import` reading fails on public Spotify links (while preserving HTTP `401`/`403` auth errors and never forwarding Evi session cookies off-domain).
+- 📊 **Live Progress, Cancel & Save Verification (`EviApplication.kt`, `EviViewModel.kt`, `MainScreens.kt`)**: Added deterministic/indeterminate import progress bar (`Reading playlist...` -> `Matching songs (X/Y)...` -> `Saving ...`), cancel support, an `Open playlist` action upon completion, and real save error reporting via `createPlaylistResult()`.
+- 🧪 **Unit & `MockWebServer` Regression Tests (`60/60` Passing)**: Added 8 new tests in `PlaylistImportTest` covering Spotify URL normalization, metadata deserialization, scoring/deduplication, embed HTML parsing, `MockWebServer` rate-limit retry & embed fallback, and `401` handling.
 
 ### 🔒 Security & Verification:
-- Built and tested via `./gradlew testDebugUnitTest assembleRelease` (`52/52` unit & ExoPlayer tests passed, `0` skipped).
+- Built and tested via `./gradlew testDebugUnitTest assembleRelease` (`60/60` unit & ExoPlayer tests passed, `0` skipped).
 - **File**: `{apk_name}`
 - **SHA-256 Checksum**:
   `{sha256_hash}`

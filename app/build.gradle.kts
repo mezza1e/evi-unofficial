@@ -13,8 +13,8 @@ android {
         applicationId = "wtf.evi.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 110
-        versionName = "1.0.10"
+        versionCode = 111
+        versionName = "1.0.11"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.CookieJar
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -17,6 +18,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import wtf.evi.mobile.data.model.Album
 import wtf.evi.mobile.data.model.AlbumDetailResponse
+import wtf.evi.mobile.data.model.ApiErrorBody
 import wtf.evi.mobile.data.model.Artist
 import wtf.evi.mobile.data.model.ArtistArtResponse
 import wtf.evi.mobile.data.model.ArtistDetailResponse
@@ -47,11 +49,27 @@ import wtf.evi.mobile.data.model.WeeklyResponse
 import java.io.IOException
 import java.util.Calendar
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 class EviApiClient(
     private val httpClient: OkHttpClient,
-    private val cookieJar: SessionCookieJar
+    private val cookieJar: SessionCookieJar,
+    private val baseUrl: String = EVI_BASE_URL
 ) {
+    private val importHttpClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .readTimeout(90, TimeUnit.SECONDS)
+            .build()
+    }
+
+    // Never forward Evi session cookies to third-party domains when resolving shortlinks or public embeds.
+    private val externalHttpClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .cookieJar(CookieJar.NO_COOKIES)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .build()
+    }
+
     private val json = Json {
         ignoreUnknownKeys = true
         coerceInputValues = true
@@ -86,22 +104,37 @@ class EviApiClient(
     }
 
     private suspend inline fun <reified T> getJson(pathAndQuery: String): T {
-        val url = if (pathAndQuery.startsWith("http")) pathAndQuery else "$EVI_BASE_URL$pathAndQuery"
+        val url = if (pathAndQuery.startsWith("http")) pathAndQuery else "$baseUrl$pathAndQuery"
         val req = Request.Builder().url(url).get().build()
         return executeJson(req)
     }
 
-    private suspend inline fun <reified T> postJson(path: String, body: JsonObject): T {
+    private suspend inline fun <reified T> postJson(
+        path: String,
+        body: JsonObject,
+        client: OkHttpClient = httpClient
+    ): T {
         val reqBody = json.encodeToString(JsonObject.serializer(), body).toRequestBody(jsonMediaType)
-        val req = Request.Builder().url("$EVI_BASE_URL$path").post(reqBody).build()
-        return executeJson(req)
+        val req = Request.Builder().url("$baseUrl$path").post(reqBody).build()
+        return executeJson(req, client)
     }
 
-    private suspend inline fun <reified T> executeJson(request: Request): T = withContext(Dispatchers.IO) {
-        httpClient.newCall(request).execute().use { response ->
+    private suspend inline fun <reified T> executeJson(
+        request: Request,
+        client: OkHttpClient = httpClient
+    ): T = withContext(Dispatchers.IO) {
+        client.newCall(request).execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw ApiHttpException(response.code, text.ifBlank { "HTTP ${response.code}" })
+                val parsedMessage = runCatching { json.decodeFromString<ApiErrorBody>(text) }
+                    .getOrNull()
+                    ?.let { it.error?.takeIf { msg -> msg.isNotBlank() } ?: it.message?.takeIf { msg -> msg.isNotBlank() } }
+                val retryAfter = response.header("Retry-After")?.trim()?.toLongOrNull()
+                throw ApiHttpException(
+                    code = response.code,
+                    message = parsedMessage ?: text.ifBlank { "HTTP ${response.code}" },
+                    retryAfterSeconds = retryAfter
+                )
             }
             json.decodeFromString<T>(text)
         }
@@ -111,7 +144,7 @@ class EviApiClient(
         withContext(Dispatchers.IO) {
             runCatching {
                 val reqBody = json.encodeToString(JsonObject.serializer(), body).toRequestBody(jsonMediaType)
-                val req = Request.Builder().url("$EVI_BASE_URL$path").post(reqBody).build()
+                val req = Request.Builder().url("$baseUrl$path").post(reqBody).build()
                 httpClient.newCall(req).execute().close()
             }
         }
@@ -122,7 +155,7 @@ class EviApiClient(
     suspend fun createTicket(): TicketResponse = postJson("/api/auth/ticket", buildJsonObject {})
 
     suspend fun pollTicket(ticketId: String): TicketPollResponse {
-        val url = "$EVI_BASE_URL/api/auth/ticket".toHttpUrl().newBuilder()
+        val url = "$baseUrl/api/auth/ticket".toHttpUrl().newBuilder()
             .addQueryParameter("id", ticketId)
             .build()
             .toString()
@@ -152,7 +185,7 @@ class EviApiClient(
         synchronized(searchCache) {
             searchCache[q]?.let { return it }
         }
-        val url = "$EVI_BASE_URL/api/search".toHttpUrl().newBuilder()
+        val url = "$baseUrl/api/search".toHttpUrl().newBuilder()
             .addQueryParameter("q", query)
             .addQueryParameter("ranked", "1")
             .build()
@@ -164,11 +197,30 @@ class EviApiClient(
         return res
     }
 
+    /** Queries `/api/search?q=...` without swallowing HTTP 429/5xx errors so import retries can back off. */
+    suspend fun searchForImport(query: String): List<Song> {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val cacheKey = "import:${trimmed.lowercase()}"
+        synchronized(searchCache) {
+            searchCache[cacheKey]?.let { return it.results }
+        }
+        val url = "$baseUrl/api/search".toHttpUrl().newBuilder()
+            .addQueryParameter("q", trimmed)
+            .build()
+            .toString()
+        val res = getJson<SearchResponse>(url)
+        synchronized(searchCache) {
+            searchCache[cacheKey] = res
+        }
+        return res.results
+    }
+
     suspend fun getAlbum(albumId: String): AlbumDetailResponse {
         synchronized(albumCache) {
             albumCache[albumId]?.let { return it }
         }
-        val url = "$EVI_BASE_URL/api/catalog/albums/$albumId".toHttpUrl().newBuilder()
+        val url = "$baseUrl/api/catalog/albums/$albumId".toHttpUrl().newBuilder()
             .addQueryParameter("song_limit", "100")
             .build()
             .toString()
@@ -183,7 +235,7 @@ class EviApiClient(
         synchronized(artistCache) {
             artistCache[artistId]?.let { return it }
         }
-        val url = "$EVI_BASE_URL/api/catalog/artists/$artistId".toHttpUrl().newBuilder()
+        val url = "$baseUrl/api/catalog/artists/$artistId".toHttpUrl().newBuilder()
             .addQueryParameter("album_limit", "25")
             .build()
             .toString()
@@ -195,7 +247,7 @@ class EviApiClient(
     }
 
     suspend fun getArtistArt(artistName: String): ArtistArtResponse {
-        val url = "$EVI_BASE_URL/api/artist-art".toHttpUrl().newBuilder()
+        val url = "$baseUrl/api/artist-art".toHttpUrl().newBuilder()
             .addQueryParameter("artist", artistName)
             .build()
             .toString()
@@ -203,7 +255,7 @@ class EviApiClient(
     }
 
     suspend fun getMixes(): List<Mix> {
-        val url = "$EVI_BASE_URL/api/mixes".toHttpUrl().newBuilder()
+        val url = "$baseUrl/api/mixes".toHttpUrl().newBuilder()
             .addQueryParameter("day", currentDayKey())
             .build()
             .toString()
@@ -211,7 +263,7 @@ class EviApiClient(
     }
 
     suspend fun getMixSongs(index: Int): List<Song> {
-        val url = "$EVI_BASE_URL/api/mixes/$index".toHttpUrl().newBuilder()
+        val url = "$baseUrl/api/mixes/$index".toHttpUrl().newBuilder()
             .addQueryParameter("day", currentDayKey())
             .build()
             .toString()
@@ -220,7 +272,7 @@ class EviApiClient(
 
     suspend fun getWeekly(kind: String): WeeklyPlaylist? {
         val refreshDay = if (kind == "radar") 5 else 1
-        val url = "$EVI_BASE_URL/api/weekly/$kind".toHttpUrl().newBuilder()
+        val url = "$baseUrl/api/weekly/$kind".toHttpUrl().newBuilder()
             .addQueryParameter("week", currentWeekKey(refreshDay))
             .build()
             .toString()
@@ -228,7 +280,7 @@ class EviApiClient(
     }
 
     suspend fun getRecommendations(): List<Song> {
-        val url = "$EVI_BASE_URL/api/recommend".toHttpUrl().newBuilder()
+        val url = "$baseUrl/api/recommend".toHttpUrl().newBuilder()
             .addQueryParameter("daypart", currentDaypart())
             .addQueryParameter("limit", "20")
             .build()
@@ -237,7 +289,7 @@ class EviApiClient(
     }
 
     suspend fun getNextSongs(currentSong: Song, recentSongs: List<Song>): List<Song> {
-        val url = "$EVI_BASE_URL/api/next".toHttpUrl().newBuilder()
+        val url = "$baseUrl/api/next".toHttpUrl().newBuilder()
             .addQueryParameter("songId", currentSong.id)
             .addQueryParameter("artists", recentSongs.map { it.artistId }.filter { it.isNotBlank() }.distinct().joinToString(","))
             .addQueryParameter("artist", currentSong.artistId)
@@ -253,7 +305,7 @@ class EviApiClient(
     }
 
     suspend fun getLyrics(song: Song): LyricsResponse {
-        val url = "$EVI_BASE_URL/api/lyrics".toHttpUrl().newBuilder()
+        val url = "$baseUrl/api/lyrics".toHttpUrl().newBuilder()
             .addQueryParameter("id", song.id)
             .addQueryParameter("title", song.title)
             .addQueryParameter("artist", song.artist)
@@ -297,7 +349,7 @@ class EviApiClient(
                 put("songs", buildJsonArray { initialSongs.forEach { add(songToJson(it)) } })
             })
         }
-        return postJson<PlaylistSingleResponse>("/api/playlists", body).playlist
+        return postJson<PlaylistSingleResponse>("/api/playlists", body, importHttpClient).playlist
     }
 
     suspend fun renamePlaylist(playlist: Playlist, newName: String): Playlist? {
@@ -349,7 +401,110 @@ class EviApiClient(
         val body = buildJsonObject {
             put("url", url.trim())
         }
-        return postJson("/api/import", body)
+        return postJson("/api/import", body, importHttpClient)
+    }
+
+    /** Resolves Spotify mobile shortlinks (`spotify.link`, `spoti.fi`) via redirects or HTML meta links. */
+    suspend fun resolveShortLink(url: String): String = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", EXTERNAL_BROWSER_USER_AGENT)
+            .get()
+            .build()
+        externalHttpClient.newCall(req).execute().use { response ->
+            val finalUrl = response.request.url.toString()
+            if (SpotifyUrlHelper.parseSpotifyResource(finalUrl) != null) return@use finalUrl
+            val body = response.body?.string().orEmpty()
+            val openMatch = Regex("""https://open\.spotify\.com/(?:intl-[^/"\s]+/)?(?:playlist|album|track)/[A-Za-z0-9]+""")
+                .find(body)?.value
+            openMatch ?: finalUrl
+        }
+    }
+
+    /** Fetches and parses a public Spotify embed page when upstream `/api/import` cannot read a public link. */
+    internal suspend fun fetchSpotifyEmbedUrl(embedUrl: String): ImportResponse? = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url(embedUrl)
+            .header("User-Agent", EXTERNAL_BROWSER_USER_AGENT)
+            .get()
+            .build()
+        externalHttpClient.newCall(req).execute().use { response ->
+            if (!response.isSuccessful) return@use null
+            val html = response.body?.string().orEmpty()
+            SpotifyEmbedParser.parseHtml(html)
+        }
+    }
+
+    /**
+     * Full playlist import pipeline: normalizes Spotify links/URIs, reads tracks from `/api/import`
+     * (falling back to Spotify public embed metadata only when non-auth upstream reading fails on a
+     * public Spotify link), and matches every track against Evi's search catalog.
+     */
+    suspend fun importPlaylistFromUrl(
+        rawUrl: String,
+        onProgress: (ImportProgress) -> Unit = {},
+        spotifyEmbedBaseUrl: String = "https://open.spotify.com",
+        concurrency: Int = 6,
+        retryPassDelayMs: Long = 3_000L,
+        serverBackoffMs: List<Long> = listOf(2_000L, 5_000L, 10_000L, 20_000L),
+        rateLimitDefaultWaitMs: Long = 5_000L,
+        maxJitterMs: Long = 1_500L
+    ): ImportMatchResult {
+        onProgress(ImportProgress.Reading)
+        val canonicalUrl = SpotifyUrlHelper.canonicalizeForImport(rawUrl, ::resolveShortLink)
+        val spotifyResource = SpotifyUrlHelper.parseSpotifyResource(canonicalUrl)
+
+        var importError: Throwable? = null
+        var imported = try {
+            importPlaylist(canonicalUrl)
+        } catch (err: ApiHttpException) {
+            if (err.code == 401 || err.code == 403) throw err
+            importError = err
+            null
+        } catch (err: IOException) {
+            importError = err
+            null
+        }
+
+        if (spotifyResource != null && (imported == null || !imported.error.isNullOrBlank() || imported.tracks.isEmpty())) {
+            val embedTarget = "${spotifyEmbedBaseUrl.trimEnd('/')}/embed/${spotifyResource.type}/${spotifyResource.id}"
+            val embedImported = runCatching { fetchSpotifyEmbedUrl(embedTarget) }.getOrNull()
+            if (embedImported != null && embedImported.tracks.isNotEmpty()) {
+                imported = embedImported
+                importError = null
+            }
+        }
+
+        if (imported == null) {
+            throw (importError ?: ApiHttpException(502, "Couldn't read that playlist."))
+        }
+        val response = imported
+        if (!response.error.isNullOrBlank()) {
+            throw ApiHttpException(400, response.error)
+        }
+        if (response.tracks.isEmpty()) {
+            val msg = response.warning?.takeIf { it.isNotBlank() } ?: "No tracks found in that playlist."
+            throw ApiHttpException(422, msg)
+        }
+
+        val matched = PlaylistImportMatcher.matchTracks(
+            tracks = response.tracks,
+            searchFn = ::searchForImport,
+            onProgress = { done, total -> onProgress(ImportProgress.Matching(done, total)) },
+            concurrency = concurrency,
+            retryPassDelayMs = retryPassDelayMs,
+            serverBackoffMs = serverBackoffMs,
+            rateLimitDefaultWaitMs = rateLimitDefaultWaitMs,
+            maxJitterMs = maxJitterMs
+        )
+        val playlistName = response.name?.takeIf { it.isNotBlank() } ?: "Imported Playlist"
+        return ImportMatchResult(
+            playlistName = playlistName,
+            matchedSongs = matched,
+            totalTracks = response.tracks.size,
+            unmatchedCount = (response.tracks.size - matched.size).coerceAtLeast(0),
+            warning = response.warning
+        )
     }
 
     suspend fun getFollows(): List<Artist> =
@@ -441,6 +596,9 @@ class EviApiClient(
     }
 
     companion object {
+        private const val EXTERNAL_BROWSER_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
         fun currentDaypart(): String {
             val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
             return when (hour) {
@@ -466,4 +624,8 @@ class EviApiClient(
     }
 }
 
-class ApiHttpException(val code: Int, override val message: String) : IOException(message)
+class ApiHttpException(
+    val code: Int,
+    override val message: String,
+    val retryAfterSeconds: Long? = null
+) : IOException(message)

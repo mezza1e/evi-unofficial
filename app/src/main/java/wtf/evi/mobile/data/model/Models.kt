@@ -7,6 +7,16 @@ const val EVI_BASE_URL = "https://evi.wtf"
 const val EVI_USER_AGENT = "EviNative/0.1.29"
 
 @Serializable
+data class ExternalIds(
+    val isrc: String = ""
+)
+
+internal fun normalizeIsrc(isrc: String, externalIds: ExternalIds?): String =
+    isrc.ifBlank { externalIds?.isrc.orEmpty() }
+        .replace(Regex("\\W"), "")
+        .uppercase()
+
+@Serializable
 data class Song(
     val id: String = "",
     val title: String = "",
@@ -20,7 +30,9 @@ data class Song(
     @SerialName("cover_art") val coverArt: String = "",
     @SerialName("cover_url") val coverUrl: String = "",
     @SerialName("cover_url_large") val coverUrlLarge: String = "",
-    val url: String = ""
+    val url: String = "",
+    val isrc: String = "",
+    @SerialName("external_ids") val externalIds: ExternalIds? = null
 ) {
     fun resolvedCoverUrl(size: Int = 512): String {
         val raw = coverUrlLarge.ifBlank { coverUrl }.ifBlank {
@@ -55,6 +67,9 @@ data class Song(
         val allParams = queryParams + listOf("quality=${quality.queryValue}", "direct=1")
         return "$basePath?${allParams.joinToString("&")}"
     }
+
+    val resolvedIsrc: String
+        get() = normalizeIsrc(isrc, externalIds)
 
     val durationMs: Long
         get() = (duration * 1000.0).toLong().coerceAtLeast(0L)
@@ -374,12 +389,40 @@ data class LyricsResponse(
     }
 }
 
+/**
+ * Unresolved track metadata returned by `/api/import` or Spotify's public embed payload
+ * before client-side catalog matching resolves each entry to a playable [Song].
+ */
+@Serializable
+data class ImportedTrack(
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    val duration: Double = 0.0,
+    val artists: List<String> = emptyList(),
+    val isrc: String = "",
+    @SerialName("external_ids") val externalIds: ExternalIds? = null,
+    val song: Song? = null
+) {
+    val resolvedArtist: String
+        get() = artist.ifBlank { artists.joinToString(", ") }.trim()
+
+    val resolvedIsrc: String
+        get() = normalizeIsrc(isrc, externalIds)
+}
+
 @Serializable
 data class ImportResponse(
     val name: String? = null,
-    val tracks: List<Song> = emptyList(),
+    val tracks: List<ImportedTrack> = emptyList(),
     val warning: String? = null,
     val error: String? = null
+)
+
+@Serializable
+data class ApiErrorBody(
+    val error: String? = null,
+    val message: String? = null
 )
 
 @Serializable

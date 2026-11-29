@@ -286,16 +286,22 @@ class AppContainer(context: Context) {
         }
     }
 
-    suspend fun createPlaylist(name: String, songs: List<Song> = emptyList()): Playlist? {
-        val created = runCatching { apiClient.createPlaylist(name, songs) }.getOrNull()
-        if (created != null) {
-            _playlists.value = listOf(created) + _playlists.value
+    suspend fun createPlaylistResult(name: String, songs: List<Song> = emptyList()): Result<Playlist> {
+        val attempt = runCatching {
+            apiClient.createPlaylist(name, songs)
+                ?: throw IllegalStateException("Playlist could not be saved.")
+        }
+        attempt.onSuccess { created ->
+            _playlists.value = listOf(created) + _playlists.value.filterNot { it.id == created.id }
             emitToast("Created \"${created.name}\"")
-        } else {
+        }.onFailure {
             refreshLibraryOnly()
         }
-        return created
+        return attempt
     }
+
+    suspend fun createPlaylist(name: String, songs: List<Song> = emptyList()): Playlist? =
+        createPlaylistResult(name, songs).getOrNull()
 
     suspend fun addSongToPlaylist(playlist: Playlist, song: Song) {
         val updated = runCatching { apiClient.addSongsToPlaylist(playlist, listOf(song)) }.getOrNull()
