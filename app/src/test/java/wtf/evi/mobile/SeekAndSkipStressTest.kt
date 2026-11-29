@@ -9,7 +9,10 @@ import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import wtf.evi.mobile.player.PlaybackAudioPolicy
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
@@ -32,6 +35,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -169,7 +173,11 @@ class SeekAndSkipStressTest {
             .build()
     }
 
-    private fun rangeResponse(data: ByteArray, range: String?): MockResponse {
+    private fun rangeResponse(
+        data: ByteArray,
+        range: String?,
+        contentType: String = "audio/mpeg"
+    ): MockResponse {
         if (range != null && range.startsWith("bytes=")) {
             val parts = range.removePrefix("bytes=").split("-")
             val start = parts[0].toInt()
@@ -179,14 +187,14 @@ class SeekAndSkipStressTest {
             }
             return MockResponse()
                 .setResponseCode(206)
-                .addHeader("Content-Type", "audio/mpeg")
+                .addHeader("Content-Type", contentType)
                 .addHeader("Accept-Ranges", "bytes")
                 .addHeader("Content-Range", "bytes $start-$end/${data.size}")
                 .setBody(Buffer().write(data, start, end - start + 1))
         }
         return MockResponse()
             .setResponseCode(200)
-            .addHeader("Content-Type", "audio/mpeg")
+            .addHeader("Content-Type", contentType)
             .addHeader("Accept-Ranges", "bytes")
             .setBody(Buffer().write(data))
     }
@@ -693,5 +701,95 @@ class SeekAndSkipStressTest {
         // Short interlude (<15s) -> preserved verbatim
         assertEquals(8_500_000L, EviMediaSourceSupport.computeSafeDurationUs(8_500_000L, 8_500_000L, C.TIME_UNSET))
         assertEquals(8_500L, EviMediaSourceSupport.resolveEffectiveDurationMs(8_500L, 8_500L, 0L))
+    }
+
+    @Test
+    fun rapidConsecutiveSkips_preserveAudioSafetyConfigAndSettlePlayingUnmuted() {
+        val cbrMp3 = generateCbrMp3(40)
+        val adtsAac = generateAdtsAac(40)
+        val unseekableFmp4 = generateFmp4NoSidx(30)
+
+        server.dispatcher = object : MockDispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val p = request.path.orEmpty()
+                val range = request.getHeader("Range")
+                return when {
+                    p.contains("aac_") -> rangeResponse(adtsAac, range, "audio/aac")
+                    p.contains("mp4_") -> rangeResponse(unseekableFmp4, range, "audio/mp4")
+                    else -> rangeResponse(cbrMp3, range, "audio/mpeg")
+                }
+            }
+        }
+        server.start()
+
+        val clock = FakeClock(0L, false)
+        val player = buildPlayer(clock)
+        PlaybackAudioPolicy.configureExoPlayerAudioSafety(player)
+
+        val sinkOrCodecErrors = Collections.synchronizedList(mutableListOf<String>())
+        val volumeEvents = Collections.synchronizedList(mutableListOf<Float>())
+        val analyticsListener = object : AnalyticsListener {
+            override fun onVolumeChanged(eventTime: AnalyticsListener.EventTime, volume: Float) {
+                volumeEvents += volume
+            }
+
+            override fun onAudioSinkError(eventTime: AnalyticsListener.EventTime, audioSinkError: Exception) {
+                sinkOrCodecErrors += "sink:${audioSinkError.message}"
+            }
+
+            override fun onAudioCodecError(eventTime: AnalyticsListener.EventTime, audioCodecError: Exception) {
+                sinkOrCodecErrors += "codec:${audioCodecError.message}"
+            }
+        }
+        player.addAnalyticsListener(analyticsListener)
+
+        val items = (0 until 12).map { idx ->
+            val prefix = when (idx % 3) {
+                1 -> "aac"
+                2 -> "mp4"
+                else -> "mp3"
+            }
+            makeItem("${prefix}_$idx", server.url("/api/stream/${prefix}_$idx?quality=320&direct=1").toString(), 40.0)
+        }
+        player.setMediaItems(items)
+        player.prepare()
+        player.play()
+        assertTrue(advanceUntil(clock) { player.playbackState == Player.STATE_READY })
+
+        // Spam 15 rapid consecutive skips (mix of forward and backward) across mixed containers/codecs
+        repeat(11) {
+            player.seekToNextMediaItem()
+            clock.advanceTime(25L)
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        repeat(4) {
+            player.seekToPreviousMediaItem()
+            clock.advanceTime(25L)
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+
+        val settledIdx = player.currentMediaItemIndex
+        assertTrue("Expected settled track index around 7, got $settledIdx", settledIdx in 5..9)
+
+        assertTrue("Settled track after rapid skip burst must reach READY",
+            advanceUntil(clock, 300, 50L) {
+                player.playbackState == Player.STATE_READY && player.currentMediaItemIndex == settledIdx
+            })
+        assertNull("Rapid skip burst must produce zero player errors", player.playerError)
+        assertTrue("No sink/codec errors expected, saw $sinkOrCodecErrors", sinkOrCodecErrors.isEmpty())
+        assertEquals(
+            TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED,
+            player.trackSelectionParameters.audioOffloadPreferences.audioOffloadMode
+        )
+        assertFalse("skipSilenceEnabled must remain disabled", player.skipSilenceEnabled)
+        assertEquals(1.0f, player.volume, 0.0001f)
+        assertTrue("Volume must never be muted by playback pipeline ($volumeEvents)", volumeEvents.all { it >= 0.99f })
+
+        val posBefore = player.currentPosition
+        assertTrue("Settled track clock must advance smoothly after rapid skip burst",
+            advanceUntil(clock, 120, 50L) { player.currentPosition > posBefore + 1_000L })
+
+        player.removeAnalyticsListener(analyticsListener)
+        player.release()
     }
 }

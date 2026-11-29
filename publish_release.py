@@ -7,9 +7,9 @@ import sys
 
 owner = "mezza1e"
 repo = "evi-unofficial"
-tag_name = "v1.0.6"
-release_title = "Evi Unofficial v1.0.6"
-apk_name = "Evi-Unofficial-1.0.6.apk"
+tag_name = "v1.0.7"
+release_title = "Evi Unofficial v1.0.7"
+apk_name = "Evi-Unofficial-1.0.7.apk"
 apk_path = os.path.join(os.path.dirname(__file__), apk_name)
 
 if not os.path.exists(apk_path):
@@ -47,19 +47,19 @@ headers = {
 }
 
 # 3. Prepare Release Description
-release_body = f"""## 🎵 Evi Unofficial v1.0.6
+release_body = f"""## 🎵 Evi Unofficial v1.0.7
 
-Permanently resolves global timeline/seekbar unresponsiveness (inability to scrub forward or go back) and sluggish track skipping across all online streamed songs, while preserving full `REPEAT_MODE_ONE` ("Loop 1") and offline download stability.
+Fixes silent / muted track playback when rapidly skipping through songs, hardens AndroidX Media3 `AudioTrack` / `AudioEffect` lifecycle handling, and coalesces burst skip taps cleanly without slowing single skips.
 
 ### 🐛 Root Causes Fixed:
-- 🔓 **Removed `SimpleCache` & 2MB `CacheDataSink` Bottleneck on Online Streams**: Eliminated global `SimpleCache` monitor/SQLite lock contention, automatic legacy cache corruption (`stream_cache_v3` purged on startup), and forced `Range: bytes=0-2097151` 2MB fragment teardowns on initial opens — restoring single clean HTTP opens (`GET /api/stream/...`) and preventing `$O(N^2)$` `skipBytes()` stalls on non-ranged (`200 OK`) servers.
-- 🎯 **Universal Seekability for Chunked & Unindexed Audio (`SeekabilityEnsuringExtractorsFactory`)**: Wrapped `SeekMap.Unseekable` streams (including fragmented MP4 without `sidx` and chunked ADTS AAC / FLAC / Ogg) in a seekable timeline map so `MediaController` always exposes `COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM` and in-buffer / RAM-cached backward & forward seeks never get silently dropped or clamped to `0:00`.
-- 🧠 **Lock-Free In-Memory Stream Prefix & Repeat Cache (`ActiveStreamMemoryCache`)**: Stores contiguous `[0..prefix)` bytes (up to 16 MB per entry / 24 MB total) purely in RAM so backward scrubbing works instantaneously even on chunked or non-ranged `200 OK` endpoints, and completed tracks loop on `REPEAT_MODE_ONE` straight from RAM with zero upstream truncation risk.
-- ⚡ **Out-of-Band HTTP Socket Cancellation (`CancelAwareMediaPeriod` & `SourceCallTracker`)**: Skipping tracks or seeking past buffer now calls `OkHttp Call.cancel()` synchronously on the playback thread (`releasePeriod` when active periods drop to 0, `releaseSourceInternal`, and out-of-buffer `seekToUs`), aborting blocked sockets immediately without interrupting concurrent `REPEAT_MODE_ONE` preloads.
-- 🧪 **Expanded Regression & Stress Suite (`51/51` Passing)**: Fixed `FakeClock` test determinism and added end-to-end `MediaSession` + `MediaController` verification covering `fMP4` without `sidx`, chunked `ADTS AAC`, `200 OK` non-ranged backward scrubs, and immediate cancellation of stalled HTTP sockets during track skips.
+- 🎛️ **Eliminated `AudioEffect` / `AudioFlinger` Race on Rapid Skips (`PlaybackAudioPolicy` & `EviPlaybackService`)**: Skips broadcasting `ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION` completely when Equalizer, Bass Boost, and Virtualizer are inactive, releases active effect instances on track transitions, and debounces DSP re-attachment (`280ms` after `STATE_READY`) so `AudioEffect` setup never collides with `DefaultAudioSink`'s async `AudioTrack` teardown (`releaseAudioTrackAsync`).
+- 🔊 **Disabled Compressed Audio Offload & Unused Extension Renderer Probing**: Configured `AUDIO_OFFLOAD_MODE_DISABLED`, `EXTENSION_RENDERER_MODE_OFF` (with decoder fallback preserved), `skipSilenceEnabled = false`, and enforced full player gain (`volume = 1.0f`) across transitions so PCM routing never stalls or drops output on rapid codec/sample-rate switches.
+- ⚡ **Burst-Skip Coalescing with 0 ms First-Tap & Instant UI Response (`PlaybackController`)**: First single next/previous tap commits immediately (`0ms`), while rapid consecutive taps update the visible queue track and cover immediately and coalesce player seeks after a `150ms` settle window so `MediaCodec` and `AudioTrack` aren't thrashed mid-flush.
+- 🛡️ **Silent AudioTrack Watchdog & Self-Recovery (`AudioHealthTracker` & `AnalyticsListener`)**: Monitors `onAudioTrackInitialized`, `onAudioPositionAdvancing`, `onAudioSinkError`, `onAudioCodecError`, and unexpected gain drops; automatically tears down stuck effects/sink and re-prepares cleanly (capped at 1 recovery per transition) if PCM output stalls or fails silently.
+- 🧪 **Expanded Regression & Stress Suite (`58/58` Passing)**: Added `PlaybackAudioPolicyTest` (`6` tests) and rapid multi-codec skip stress testing (`SeekAndSkipStressTest`) covering `ExoPlayer` audio safety config, DSP session gating, burst-skip index/shuffle math, and stalled sink recovery.
 
 ### 🔒 Security & Verification:
-- Built and tested via `./gradlew testDebugUnitTest assembleRelease` (`51/51` unit & ExoPlayer tests passed, `0` skipped).
+- Built and tested via `./gradlew testDebugUnitTest assembleRelease` (`58/58` unit & ExoPlayer tests passed, `0` skipped).
 - **File**: `{apk_name}`
 - **SHA-256 Checksum**:
   `{sha256_hash}`
