@@ -2,15 +2,21 @@ package wtf.evi.mobile.player
 
 import android.content.Context
 import android.media.AudioManager
+import android.os.Build
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import java.nio.ByteBuffer
+import java.util.Locale
 
 /**
  * Audio-engine safety configuration, burst-skip coalescing math, autoplay radio generation guards,
@@ -47,6 +53,48 @@ object PlaybackAudioPolicy {
             .getOrNull()
             ?.takeIf { it != AudioManager.ERROR && it > 0 }
     }
+
+    /** Returns true when a MediaCodec name belongs to AOSP's deterministic software decoder suite. */
+    fun isSoftwareDecoderName(name: String): Boolean {
+        val lower = name.lowercase(Locale.ROOT)
+        return lower.startsWith("c2.android.") ||
+            lower.startsWith("omx.google.") ||
+            lower.startsWith("c2.google.")
+    }
+
+    /**
+     * Wraps [delegate] so audio MIME types prioritize AOSP software decoders (`c2.android.*` /
+     * `OMX.google.*` / `softwareOnly`) over vendor hardware codecs that can emit mis-scaled
+     * 24-bit/float PCM or retain stale SBR/filterbank noise across track changes.
+     */
+    @OptIn(UnstableApi::class)
+    fun preferSoftwareAudioDecoders(
+        delegate: MediaCodecSelector = MediaCodecSelector.DEFAULT
+    ): MediaCodecSelector {
+        return MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+            val infos = delegate.getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
+            if (!MimeTypes.isAudio(mimeType) || infos.size <= 1) {
+                infos
+            } else {
+                val (software, hardware) = infos.partition { info ->
+                    (Build.VERSION.SDK_INT >= 29 && info.softwareOnly) || isSoftwareDecoderName(info.name)
+                }
+                software + hardware
+            }
+        }
+    }
+
+    /**
+     * Allows reusing an open audio codec only on seamless same-item loops (`oldFormat == newFormat`)
+     * when no decoder reset is pending; distinct tracks always get a clean decoder instance so
+     * leftover filterbank, SBR, or bit-reservoir state cannot bleed noise into the next song.
+     */
+    @OptIn(UnstableApi::class)
+    fun shouldReuseAudioCodec(
+        oldFormat: Format,
+        newFormat: Format,
+        forceFreshDecoder: Boolean
+    ): Boolean = !forceFreshDecoder && oldFormat == newFormat
 
     /** Returns true when [error] is an audio sink or audio decoder failure recoverable via player reset. */
     fun isAudioPipelineError(error: PlaybackException): Boolean {
@@ -269,6 +317,7 @@ class AudioHealthTracker {
         if (playbackState != Player.STATE_READY || !isPlaying) return false
         if (volume < 0.99f) return true
         if (audioTrackInitialized && !audioPositionAdvancing) return true
+        if (!audioTrackInitialized && sustainedSilenceCheckElapsed) return true
         if (!observedNonZeroPcm &&
             (observedPcmBytes >= PlaybackAudioPolicy.MIN_SILENT_PCM_BYTES_FOR_STALL ||
                 sustainedSilenceCheckElapsed)

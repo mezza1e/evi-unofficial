@@ -3,12 +3,18 @@ package wtf.evi.mobile
 import android.content.Context
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.ToInt16PcmAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.test.utils.TestExoPlayerBuilder
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
@@ -24,6 +30,7 @@ import wtf.evi.mobile.player.AudioHealthTracker
 import wtf.evi.mobile.player.PcmActivityTracker
 import wtf.evi.mobile.player.PlaybackAudioPolicy
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 @OptIn(UnstableApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -419,5 +426,78 @@ class PlaybackAudioPolicyTest {
                 sustainedSilenceCheckElapsed = true
             )
         )
+
+        // Even without TeeAudioProcessor (observedNonZeroPcm = true default), uninitialized AudioTrack after timeout recovers!
+        assertTrue(
+            tracker.shouldRecoverForStalledAudioTrack(
+                playbackState = Player.STATE_READY,
+                isPlaying = true,
+                volume = 1.0f,
+                sustainedSilenceCheckElapsed = true
+            )
+        )
+    }
+
+    @Test
+    fun preferSoftwareAudioDecoders_and_shouldReuseAudioCodec_preventNoiseAcrossTracks() {
+        val hwFlac = MediaCodecInfo.newInstance(
+            "OMX.qti.audio.decoder.flac", MimeTypes.AUDIO_FLAC, MimeTypes.AUDIO_FLAC,
+            null, true, false, true, false, false
+        )
+        val swFlac = MediaCodecInfo.newInstance(
+            "c2.android.flac.decoder", MimeTypes.AUDIO_FLAC, MimeTypes.AUDIO_FLAC,
+            null, false, true, false, false, false
+        )
+        val hwVideo = MediaCodecInfo.newInstance(
+            "c2.qti.avc.decoder", MimeTypes.VIDEO_H264, MimeTypes.VIDEO_H264,
+            null, true, false, true, false, false
+        )
+        val swVideo = MediaCodecInfo.newInstance(
+            "c2.android.avc.decoder", MimeTypes.VIDEO_H264, MimeTypes.VIDEO_H264,
+            null, false, true, false, false, false
+        )
+
+        val selector = PlaybackAudioPolicy.preferSoftwareAudioDecoders(
+            MediaCodecSelector { mimeType, _, _ ->
+                if (mimeType == MimeTypes.AUDIO_FLAC) listOf(hwFlac, swFlac) else listOf(hwVideo, swVideo)
+            }
+        )
+
+        val orderedAudio = selector.getDecoderInfos(MimeTypes.AUDIO_FLAC, false, false)
+        assertEquals(listOf("c2.android.flac.decoder", "OMX.qti.audio.decoder.flac"), orderedAudio.map { it.name })
+
+        // Non-audio codecs keep original priority order untouched
+        val orderedVideo = selector.getDecoderInfos(MimeTypes.VIDEO_H264, false, false)
+        assertEquals(listOf("c2.qti.avc.decoder", "c2.android.avc.decoder"), orderedVideo.map { it.name })
+
+        val track1 = Format.Builder()
+            .setId("1")
+            .setSampleMimeType(MimeTypes.AUDIO_AAC)
+            .setSampleRate(44_100)
+            .setChannelCount(2)
+            .setAverageBitrate(320_000)
+            .setInitializationData(listOf(byteArrayOf(0x12, 0x10)))
+            .build()
+        val track1LoopRollover = track1.buildUpon().build()
+        val track2SameCdsDifferentSong = track1.buildUpon().setAverageBitrate(256_000).build()
+
+        // Same-item loop stays gapless; distinct song or forced reset gets a fresh decoder
+        assertTrue(PlaybackAudioPolicy.shouldReuseAudioCodec(track1, track1LoopRollover, forceFreshDecoder = false))
+        assertFalse(PlaybackAudioPolicy.shouldReuseAudioCodec(track1, track1LoopRollover, forceFreshDecoder = true))
+        assertFalse(PlaybackAudioPolicy.shouldReuseAudioCodec(track1, track2SameCdsDifferentSong, forceFreshDecoder = false))
+
+        // ToInt16PcmAudioProcessor converts 24-bit and 32-bit float PCM to clean signed 16-bit LE without noise
+        val toInt16 = ToInt16PcmAudioProcessor()
+        toInt16.configure(AudioProcessor.AudioFormat(44_100, 2, C.ENCODING_PCM_FLOAT))
+        toInt16.flush(AudioProcessor.StreamMetadata.DEFAULT)
+        val floatInput = ByteBuffer.allocate(8).order(ByteOrder.nativeOrder()).apply {
+            putFloat(0.5f)
+            putFloat(-0.5f)
+            flip()
+        }
+        toInt16.queueInput(floatInput)
+        val int16Out = toInt16.getOutput().order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(16383, int16Out.short.toInt())
+        assertEquals(-16383, int16Out.short.toInt())
     }
 }

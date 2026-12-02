@@ -11,6 +11,8 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import wtf.evi.mobile.player.PlaybackAudioPolicy
 import androidx.media3.database.StandaloneDatabaseProvider
@@ -791,5 +793,82 @@ class SeekAndSkipStressTest {
 
         player.removeAnalyticsListener(analyticsListener)
         player.release()
+    }
+
+    @Test
+    fun stableUriDataSource_rejectsNonAudioErrorBodiesAndLengthMismatches() {
+        val server = MockWebServer()
+        server.dispatcher = object : MockDispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val p = request.path.orEmpty()
+                return when {
+                    p.contains("html_err") -> MockResponse()
+                        .setResponseCode(200)
+                        .addHeader("Content-Type", "text/html; charset=utf-8")
+                        .setBody("<html><body>Rate limited</body></html>")
+                    p.contains("mismatch_stream") -> {
+                        val range = request.getHeader("Range")
+                        if (range == null) {
+                            MockResponse()
+                                .setResponseCode(200)
+                                .addHeader("Content-Type", "audio/mpeg")
+                                .setBody(Buffer().write(ByteArray(2048) { 0x55 }))
+                        } else {
+                            // Conflicting total length (200000 vs 2048) -> must reject instead of splicing
+                            MockResponse()
+                                .setResponseCode(206)
+                                .addHeader("Content-Type", "audio/mpeg")
+                                .addHeader("Content-Range", "bytes 1024-2047/200000")
+                                .setBody(Buffer().write(ByteArray(1024) { 0x66 }))
+                        }
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            val context: Context = ApplicationProvider.getApplicationContext()
+            val factory = EviMediaSourceSupport.buildDataSourceFactory(
+                context = context,
+                streamingHttpClient = OkHttpClient.Builder().build()
+            )
+
+            val dsHtml = factory.createDataSource()
+            var invalidContentTypeThrown = false
+            try {
+                dsHtml.open(DataSpec.Builder().setUri(server.url("/api/stream/html_err").toString()).build())
+            } catch (_: HttpDataSource.InvalidContentTypeException) {
+                invalidContentTypeThrown = true
+            } finally {
+                dsHtml.close()
+            }
+            assertTrue("HTML/JSON responses must be rejected before decoding", invalidContentTypeThrown)
+
+            // Populate 1024-byte prefix of a 2048-byte stream with declared Content-Length 2048
+            val urlMismatch = server.url("/api/stream/mismatch_stream").toString()
+            val dsPrefix = factory.createDataSource()
+            val cacheKey = "mismatch_key"
+            dsPrefix.open(DataSpec.Builder().setUri(urlMismatch).setKey(cacheKey).build())
+            val scratch = ByteArray(1024)
+            assertEquals(1024, dsPrefix.read(scratch, 0, scratch.size))
+            dsPrefix.close()
+
+            // Re-open inside prefix and drain past 1024 so continuation hits mismatched total length (200000 != 2048)
+            val dsContinue = factory.createDataSource()
+            dsContinue.open(DataSpec.Builder().setUri(urlMismatch).setKey(cacheKey).build())
+            assertEquals(1024, dsContinue.read(scratch, 0, scratch.size))
+            var mismatchThrown = false
+            try {
+                dsContinue.read(scratch, 0, scratch.size)
+            } catch (_: java.io.IOException) {
+                mismatchThrown = true
+            } finally {
+                dsContinue.close()
+            }
+            assertTrue("Continuation with conflicting stream total length must throw instead of splicing", mismatchThrown)
+        } finally {
+            server.shutdown()
+        }
     }
 }

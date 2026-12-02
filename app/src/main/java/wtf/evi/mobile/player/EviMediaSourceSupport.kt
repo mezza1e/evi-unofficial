@@ -436,6 +436,18 @@ object EviMediaSourceSupport {
                 delegate.open(spec)
             }
 
+            val contentType = delegate.responseHeaders.entries
+                .firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }
+                ?.value?.firstOrNull()?.trim()?.lowercase().orEmpty()
+            if (contentType.startsWith("text/html") || contentType.startsWith("application/json")) {
+                inMemoryRedirects.remove(uriKey)
+                memoryEntry?.invalidate()
+                onCloseCancel?.invoke()
+                runCatching { delegate.close() }
+                upstreamOpen = false
+                throw HttpDataSource.InvalidContentTypeException(contentType, spec)
+            }
+
             upstreamOpen = true
             val resolvedUri = delegate.uri
             if (resolvedUri != null && resolvedUri != originalUri) {
@@ -452,7 +464,23 @@ object EviMediaSourceSupport {
             if (cacheKey != null) {
                 val headers = delegate.responseHeaders
                 val knownTotal = resolveTotalLengthFromHeaders(headers, spec.position, openedBytes)
-                val targetEntry = memoryEntry ?: ActiveStreamMemoryCache.getOrCreate(cacheKey).also {
+                val existingEntry = memoryEntry
+                if (spec.position > 0L &&
+                    existingEntry != null &&
+                    existingEntry.knownContentLength > 0L &&
+                    knownTotal > 0L &&
+                    knownTotal != existingEntry.knownContentLength
+                ) {
+                    val prevTotal = existingEntry.knownContentLength
+                    inMemoryRedirects.remove(uriKey)
+                    ActiveStreamMemoryCache.remove(cacheKey)
+                    memoryEntry = null
+                    onCloseCancel?.invoke()
+                    runCatching { delegate.close() }
+                    upstreamOpen = false
+                    throw IOException("Upstream stream length mismatch ($knownTotal vs $prevTotal)")
+                }
+                val targetEntry = existingEntry ?: ActiveStreamMemoryCache.getOrCreate(cacheKey).also {
                     memoryEntry = it
                 }
                 if (knownTotal > 0L && targetEntry.knownContentLength <= 0L) {

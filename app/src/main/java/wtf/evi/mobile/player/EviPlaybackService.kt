@@ -25,9 +25,7 @@ import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
-import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.session.CommandButton
@@ -51,7 +49,6 @@ import wtf.evi.mobile.EviApplication
 import wtf.evi.mobile.MainActivity
 import wtf.evi.mobile.R
 import wtf.evi.mobile.data.model.Song
-import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 
 @OptIn(UnstableApi::class)
@@ -69,10 +66,9 @@ class EviPlaybackService : MediaSessionService() {
     private var statsTickJob: Job? = null
     private var errorRetryJob: Job? = null
     private var audioRecoveryJob: Job? = null
-    private var pcmSilenceCheckJob: Job? = null
+    private var audioInitTimeoutJob: Job? = null
     private var rebuildJob: Job? = null
     private val audioHealthTracker = AudioHealthTracker()
-    private val pcmActivityTracker = PcmActivityTracker()
     private val pendingForceFreshDecoder = AtomicBoolean(false)
     private var queueGeneration: Long = 0L
     private var isAppendingRadio: Boolean = false
@@ -82,13 +78,6 @@ class EviPlaybackService : MediaSessionService() {
     private var lastReportedSongId: String? = null
     private var lastSongFractionRef: Song? = null
     private var lastSongPositionMs: Long = 0L
-
-    private val pcmBufferSink = object : TeeAudioProcessor.AudioBufferSink {
-        override fun flush(sampleRateHz: Int, channelCount: Int, encoding: Int) = Unit
-        override fun handleBuffer(buffer: ByteBuffer) {
-            pcmActivityTracker.onPcmBuffer(buffer)
-        }
-    }
 
     private fun buildConfiguredExoPlayer(freshSessionId: Int?): ExoPlayer {
         val mediaSourceFactory = EviMediaSourceSupport.buildMediaSourceFactory(
@@ -116,18 +105,6 @@ class EviPlaybackService : MediaSessionService() {
             .build()
 
         val renderersFactory = object : DefaultRenderersFactory(this) {
-            override fun buildAudioSink(
-                context: android.content.Context,
-                enableFloatOutput: Boolean,
-                enableAudioOutputPlaybackParams: Boolean
-            ): AudioSink {
-                return DefaultAudioSink.Builder(context)
-                    .setEnableFloatOutput(enableFloatOutput)
-                    .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
-                    .setAudioProcessors(arrayOf(TeeAudioProcessor(pcmBufferSink)))
-                    .build()
-            }
-
             override fun buildAudioRenderers(
                 context: android.content.Context,
                 extensionRendererMode: Int,
@@ -152,12 +129,8 @@ class EviPlaybackService : MediaSessionService() {
                         oldFormat: Format,
                         newFormat: Format
                     ): DecoderReuseEvaluation {
-                        val eval = super.canReuseCodec(codecInfo, oldFormat, newFormat)
-                        // Force a fresh MediaCodec after rapid skip flushes or playlist switches so
-                        // wedged vendor OMX/Codec2 output buffers cannot emit silence on the next track.
-                        if (eval.result != DecoderReuseEvaluation.REUSE_RESULT_NO &&
-                            pendingForceFreshDecoder.compareAndSet(true, false)
-                        ) {
+                        val forceFresh = pendingForceFreshDecoder.compareAndSet(true, false)
+                        if (!PlaybackAudioPolicy.shouldReuseAudioCodec(oldFormat, newFormat, forceFresh)) {
                             return DecoderReuseEvaluation(
                                 codecInfo.name,
                                 oldFormat,
@@ -166,13 +139,14 @@ class EviPlaybackService : MediaSessionService() {
                                 DecoderReuseEvaluation.DISCARD_REASON_APP_OVERRIDE
                             )
                         }
-                        return eval
+                        return super.canReuseCodec(codecInfo, oldFormat, newFormat)
                     }
                 }
                 out.add(renderer)
             }
         }
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
+            .setMediaCodecSelector(PlaybackAudioPolicy.preferSoftwareAudioDecoders())
             .setEnableDecoderFallback(true)
             .setEnableAudioFloatOutput(false)
 
@@ -205,7 +179,7 @@ class EviPlaybackService : MediaSessionService() {
         notificationProvider.setSmallIcon(R.drawable.ic_notification)
         setMediaNotificationProvider(notificationProvider)
 
-        exoPlayer = buildConfiguredExoPlayer(PlaybackAudioPolicy.generateFreshAudioSessionId(this))
+        exoPlayer = buildConfiguredExoPlayer(freshSessionId = null)
         sessionPlayer = EviForwardingPlayer(exoPlayer)
 
         val launchIntent = Intent(this, MainActivity::class.java).apply {
@@ -251,7 +225,7 @@ class EviPlaybackService : MediaSessionService() {
         flushListenStats()
         errorRetryJob?.cancel()
         audioRecoveryJob?.cancel()
-        pcmSilenceCheckJob?.cancel()
+        audioInitTimeoutJob?.cancel()
         rebuildJob?.cancel()
         trimAutoplayJob?.cancel()
         sleepTimerJob?.cancel()
@@ -312,9 +286,7 @@ class EviPlaybackService : MediaSessionService() {
             if (audioHealthTracker.shouldRecoverForStalledAudioTrack(
                     playbackState = exoPlayer.playbackState,
                     isPlaying = exoPlayer.isPlaying,
-                    volume = exoPlayer.volume,
-                    observedNonZeroPcm = pcmActivityTracker.observedNonZeroPcm,
-                    observedPcmBytes = pcmActivityTracker.observedPcmBytes
+                    volume = exoPlayer.volume
                 )
             ) {
                 rebuildExoPlayerAndResume()
@@ -322,17 +294,15 @@ class EviPlaybackService : MediaSessionService() {
         }
     }
 
-    private fun schedulePcmSilenceCheck() {
-        if (pcmActivityTracker.observedNonZeroPcm) return
-        pcmSilenceCheckJob?.cancel()
-        pcmSilenceCheckJob = serviceScope.launch {
+    private fun scheduleAudioInitTimeoutCheck() {
+        if (audioHealthTracker.audioPositionAdvancing) return
+        audioInitTimeoutJob?.cancel()
+        audioInitTimeoutJob = serviceScope.launch {
             delay(PlaybackAudioPolicy.PCM_SILENCE_CHECK_DELAY_MS)
             if (audioHealthTracker.shouldRecoverForStalledAudioTrack(
                     playbackState = exoPlayer.playbackState,
                     isPlaying = exoPlayer.isPlaying,
                     volume = exoPlayer.volume,
-                    observedNonZeroPcm = pcmActivityTracker.observedNonZeroPcm,
-                    observedPcmBytes = pcmActivityTracker.observedPcmBytes,
                     sustainedSilenceCheckElapsed = true
                 )
             ) {
@@ -349,11 +319,10 @@ class EviPlaybackService : MediaSessionService() {
     private fun rebuildExoPlayerAndResume() {
         if (!exoPlayer.playWhenReady || exoPlayer.mediaItemCount == 0 || rebuildJob?.isActive == true) return
         audioHealthTracker.markRecoveryAttempted()
-        pcmActivityTracker.reset()
         audioRecoveryJob?.cancel()
         audioRecoveryJob = null
-        pcmSilenceCheckJob?.cancel()
-        pcmSilenceCheckJob = null
+        audioInitTimeoutJob?.cancel()
+        audioInitTimeoutJob = null
         errorRetryJob?.cancel()
         errorRetryJob = null
         pendingForceFreshDecoder.set(true)
@@ -569,8 +538,8 @@ class EviPlaybackService : MediaSessionService() {
                 rebuildJob = null
                 audioRecoveryJob?.cancel()
                 audioRecoveryJob = null
-                pcmSilenceCheckJob?.cancel()
-                pcmSilenceCheckJob = null
+                audioInitTimeoutJob?.cancel()
+                audioInitTimeoutJob = null
             }
         }
 
@@ -603,15 +572,15 @@ class EviPlaybackService : MediaSessionService() {
                     if (audioHealthTracker.audioTrackInitialized && !audioHealthTracker.audioPositionAdvancing) {
                         scheduleAudioHealthCheck()
                     }
-                    if (exoPlayer.isPlaying && !pcmActivityTracker.observedNonZeroPcm) {
-                        schedulePcmSilenceCheck()
+                    if (exoPlayer.isPlaying && !audioHealthTracker.audioPositionAdvancing) {
+                        scheduleAudioInitTimeoutCheck()
                     }
                 }
                 Player.STATE_BUFFERING, Player.STATE_IDLE, Player.STATE_ENDED -> {
                     audioRecoveryJob?.cancel()
                     audioRecoveryJob = null
-                    pcmSilenceCheckJob?.cancel()
-                    pcmSilenceCheckJob = null
+                    audioInitTimeoutJob?.cancel()
+                    audioInitTimeoutJob = null
                 }
             }
         }
@@ -643,8 +612,8 @@ class EviPlaybackService : MediaSessionService() {
             errorRetryCount = 0
             audioRecoveryJob?.cancel()
             audioRecoveryJob = null
-            pcmSilenceCheckJob?.cancel()
-            pcmSilenceCheckJob = null
+            audioInitTimeoutJob?.cancel()
+            audioInitTimeoutJob = null
 
             if (exoPlayer.volume < 0.99f) exoPlayer.volume = 1.0f
             exoPlayer.skipSilenceEnabled = false
@@ -657,7 +626,6 @@ class EviPlaybackService : MediaSessionService() {
 
             if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
                 cancelPendingRadioFetch()
-                pcmActivityTracker.reset()
                 val mediaKey = mediaItem?.mediaId?.takeIf { it.isNotBlank() }
                     ?: mediaItem?.localConfiguration?.uri?.toString()
                 audioHealthTracker.onMediaTransition(mediaKey)
@@ -712,10 +680,10 @@ class EviPlaybackService : MediaSessionService() {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (!isPlaying) {
                 flushListenStats()
-                pcmSilenceCheckJob?.cancel()
-                pcmSilenceCheckJob = null
-            } else if (exoPlayer.playbackState == Player.STATE_READY && !pcmActivityTracker.observedNonZeroPcm) {
-                schedulePcmSilenceCheck()
+                audioInitTimeoutJob?.cancel()
+                audioInitTimeoutJob = null
+            } else if (exoPlayer.playbackState == Player.STATE_READY && !audioHealthTracker.audioPositionAdvancing) {
+                scheduleAudioInitTimeoutCheck()
             }
             val current = MediaItemMapper.fromMediaItem(exoPlayer.currentMediaItem)
             if (container.currentUser.value != null) {
@@ -949,6 +917,8 @@ class EviPlaybackService : MediaSessionService() {
             audioHealthTracker.onAudioPositionAdvancing()
             audioRecoveryJob?.cancel()
             audioRecoveryJob = null
+            audioInitTimeoutJob?.cancel()
+            audioInitTimeoutJob = null
         }
 
         override fun onVolumeChanged(eventTime: AnalyticsListener.EventTime, volume: Float) {
