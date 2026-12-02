@@ -59,7 +59,29 @@ android {
 
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            it.dependsOn("prepareRobolectricDeps")
+            it.systemProperty(
+                "robolectric.dependency.dir",
+                layout.buildDirectory.dir("robolectric-deps").get().asFile.absolutePath
+            )
+            it.systemProperty("robolectric.offline", "true")
+        }
     }
+}
+
+val robolectricSdk34 by configurations.creating {
+    isTransitive = false
+}
+
+val robolectricSdk35 by configurations.creating {
+    isTransitive = false
+}
+
+tasks.register<Sync>("prepareRobolectricDeps") {
+    from(robolectricSdk34)
+    from(robolectricSdk35)
+    into(layout.buildDirectory.dir("robolectric-deps"))
 }
 
 dependencies {
@@ -97,6 +119,8 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
     testImplementation("org.robolectric:robolectric:4.14.1")
+    robolectricSdk34("org.robolectric:android-all-instrumented:14-robolectric-10818077-i7")
+    robolectricSdk35("org.robolectric:android-all-instrumented:15-robolectric-12650502-i7")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     testImplementation("androidx.media3:media3-test-utils:1.9.4")
     debugImplementation("androidx.compose.ui:ui-tooling")

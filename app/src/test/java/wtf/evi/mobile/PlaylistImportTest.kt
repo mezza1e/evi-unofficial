@@ -33,7 +33,7 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
+@Config(sdk = [34], application = android.app.Application::class)
 class PlaylistImportTest {
 
     private val json = Json {
