@@ -7,9 +7,9 @@ import sys
 
 owner = "mezza1e"
 repo = "evi-unofficial"
-tag_name = "v1.0.12"
-release_title = "Evi Unofficial v1.0.12"
-apk_name = "Evi-Unofficial-1.0.12.apk"
+tag_name = "v1.0.13"
+release_title = "Evi Unofficial v1.0.13"
+apk_name = "Evi-Unofficial-1.0.13.apk"
 apk_path = os.path.join(os.path.dirname(__file__), apk_name)
 
 if not os.path.exists(apk_path):
@@ -47,18 +47,19 @@ headers = {
 }
 
 # 3. Prepare Release Description
-release_body = f"""## 🎵 Evi Unofficial v1.0.12
+release_body = f"""## 🎵 Evi Unofficial v1.0.13
 
-Fixes screeching and static/noise artifacts during audio playback by restoring stock zero-copy PCM output, prioritizing clean software audio decoders, isolating per-song codec state, and tightening stream continuation validation.
+Adds cold-start playback state restoration, YouTube & SoundCloud playlist importing, full Home personalization shelves, a new Friends tab replacing Charts, and a dedicated Profile tab.
 
-### 🐛 Root Causes Fixed:
-- 🔊 **Restored Zero-Copy PCM Output & Stall Watchdog (`EviPlaybackService.kt`, `PlaybackAudioPolicy.kt`)**: Removed the custom `TeeAudioProcessor` / `buildAudioSink` override so Media3 uses stock direct 16-bit PCM output (`setEnableAudioFloatOutput(false)`), and replaced quiet-intro player teardown with `scheduleAudioInitTimeoutCheck` + `AudioHealthTracker.shouldRecoverForStalledAudioTrack` so recovery only triggers when `AudioTrack` fails to initialize or advance.
-- 🎛️ **Software Decoder Priority & Per-Song Codec Isolation (`PlaybackAudioPolicy.kt`, `EviPlaybackService.kt`)**: Wired `PlaybackAudioPolicy.preferSoftwareAudioDecoders()` into `MediaCodecAudioRenderer` to rank clean software audio decoders (`c2.android.*` / `OMX.google.*`) ahead of problematic vendor decoders, and guarded `canReuseCodec` with `PlaybackAudioPolicy.shouldReuseAudioCodec` so distinct tracks get a fresh decoder instead of leaking stale state while keeping `REPEAT_MODE_ONE` gapless.
-- 🛡️ **Stream Error & Continuation Boundary Protection (`EviMediaSourceSupport.kt`)**: Updated `StableUriDataSource.openUpstream` to reject explicit `text/html` / `application/json` payloads before caching or extraction, and reject `position > 0` continuations whose declared total length conflicts with the cached stream entry.
-- 🧪 **Regression & Stress Tests (`62/62` Passing)**: Updated `PlaybackAudioPolicyTest` and `SeekAndSkipStressTest` to cover decoder ranking, `shouldReuseAudioCodec`, `ToInt16PcmAudioProcessor`, uninitialized `AudioTrack` recovery, HTML/JSON payload rejection, and conflicting continuation length rejection.
+### ✨ What's New:
+- 🔄 **Last Song Restoration Across App Restarts (`PlaybackStateStore.kt`, `EviPlaybackService.kt`, `PlaybackController.kt`)**: Restores the last played track, queue, position, shuffle, and repeat mode immediately on cold launch in a paused state without auto-playing.
+- 📺 **YouTube & SoundCloud Playlist Import (`PlaylistImporter.kt`, `EviApiClient.kt`)**: Supports `youtube.com/playlist?list=...`, `music.youtube.com`, `watch?v=...&list=...`, `youtu.be`, `soundcloud.com/.../sets/...`, `/likes`, and `on.soundcloud.com/...` shortlinks, with HTML metadata fallback parsers (`ytInitialData` and SoundCloud `window.__sc_hydration` + `/tracks` hydration).
+- 🏠 **Expanded Home Page (`MainScreens.kt`, `EviViewModel.kt`)**: Adds **Jump back in**, **Recently played**, **Made for you** (`Discover Weekly`, `Release Radar`, `Liked Songs Mix`), **Daily mixes**, **Because you listened** (`/api/flow`), **Recommended for you**, and **Your artists**.
+- 👥 **Friends Tab (`FriendsAndProfileScreens.kt`, `MainActivity.kt`)**: Replaces the Charts tab with live friend listening activity (`online`/`idle`/`offline` indicators), 1-tap listening to what friends are playing, friend requests & suggestions, and adding friends by code/username.
+- 👤 **User & Friend Profiles (`FriendsAndProfileScreens.kt`)**: Adds a dedicated **Profile** tab to the right of Library plus clickable friend profiles showing **hours listened**, **plays (30d)**, **songs heard**, 30-day listening activity, pinned favorites, top songs/artists, public playlists, and recently played tracks.
 
 ### 🔒 Security & Verification:
-- Built and tested via `./gradlew.bat testDebugUnitTest assembleRelease` (`62/62` unit & ExoPlayer tests passed, `0` skipped).
+- Built and tested via `./gradlew.bat testDebugUnitTest assembleRelease` (`72/72` unit & ExoPlayer tests passed, `0` skipped).
 - **File**: `{apk_name}`
 - **SHA-256 Checksum**:
   `{sha256_hash}`

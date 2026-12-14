@@ -12,6 +12,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.CookieJar
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -25,7 +26,10 @@ import wtf.evi.mobile.data.model.ArtistDetailResponse
 import wtf.evi.mobile.data.model.AuthMeResponse
 import wtf.evi.mobile.data.model.EVI_BASE_URL
 import wtf.evi.mobile.data.model.FollowsResponse
+import wtf.evi.mobile.data.model.FriendActionResponse
 import wtf.evi.mobile.data.model.FriendItem
+import wtf.evi.mobile.data.model.FriendSuggestion
+import wtf.evi.mobile.data.model.FriendSuggestionsResponse
 import wtf.evi.mobile.data.model.FriendsResponse
 import wtf.evi.mobile.data.model.HistoryEntry
 import wtf.evi.mobile.data.model.HistoryResponse
@@ -38,6 +42,7 @@ import wtf.evi.mobile.data.model.NewReleasesResponse
 import wtf.evi.mobile.data.model.Playlist
 import wtf.evi.mobile.data.model.PlaylistSingleResponse
 import wtf.evi.mobile.data.model.PlaylistsResponse
+import wtf.evi.mobile.data.model.ProfileResponse
 import wtf.evi.mobile.data.model.SearchResponse
 import wtf.evi.mobile.data.model.Song
 import wtf.evi.mobile.data.model.SongsResponse
@@ -47,7 +52,10 @@ import wtf.evi.mobile.data.model.TrendingResponse
 import wtf.evi.mobile.data.model.WeeklyPlaylist
 import wtf.evi.mobile.data.model.WeeklyResponse
 import java.io.IOException
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.util.Calendar
+import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -288,6 +296,23 @@ class EviApiClient(
         return runCatching { getJson<SongsResponse>(url).songs }.getOrDefault(emptyList())
     }
 
+    suspend fun getFlowSongs(
+        songIds: List<String>,
+        limit: Int = 14,
+        excludeKnown: Boolean = true
+    ): List<Song> {
+        val ids = songIds.filter { it.isNotBlank() }.distinct()
+        if (ids.isEmpty()) return emptyList()
+        val builder = "$baseUrl/api/flow".toHttpUrl().newBuilder()
+            .addQueryParameter("songIds", ids.joinToString(","))
+            .addQueryParameter("limit", limit.toString())
+        if (!excludeKnown) {
+            builder.addQueryParameter("excludeKnown", "0")
+        }
+        return runCatching { getJson<SongsResponse>(builder.build().toString()).songs }
+            .getOrDefault(emptyList())
+    }
+
     suspend fun getNextSongs(currentSong: Song, recentSongs: List<Song>): List<Song> {
         val url = "$baseUrl/api/next".toHttpUrl().newBuilder()
             .addQueryParameter("songId", currentSong.id)
@@ -404,7 +429,7 @@ class EviApiClient(
         return postJson("/api/import", body, importHttpClient)
     }
 
-    /** Resolves Spotify mobile shortlinks (`spotify.link`, `spoti.fi`) via redirects or HTML meta links. */
+    /** Resolves Spotify/SoundCloud mobile shortlinks via redirects or HTML meta links. */
     suspend fun resolveShortLink(url: String): String = withContext(Dispatchers.IO) {
         val req = Request.Builder()
             .url(url)
@@ -414,10 +439,16 @@ class EviApiClient(
         externalHttpClient.newCall(req).execute().use { response ->
             val finalUrl = response.request.url.toString()
             if (SpotifyUrlHelper.parseSpotifyResource(finalUrl) != null) return@use finalUrl
+            if (PlaylistUrlHelper.isSoundCloudUrl(finalUrl) && !finalUrl.contains("on.soundcloud.com")) {
+                return@use finalUrl
+            }
             val body = response.body?.string().orEmpty()
             val openMatch = Regex("""https://open\.spotify\.com/(?:intl-[^/"\s]+/)?(?:playlist|album|track)/[A-Za-z0-9]+""")
                 .find(body)?.value
-            openMatch ?: finalUrl
+            if (openMatch != null) return@use openMatch
+            val scMatch = Regex("""https://(?:m\.)?soundcloud\.com/[^\s"'<>]+""")
+                .find(body)?.value
+            scMatch ?: finalUrl
         }
     }
 
@@ -435,15 +466,73 @@ class EviApiClient(
         }
     }
 
+    /** Fetches and parses a public YouTube playlist page (`ytInitialData`) when `/api/import` returns no tracks. */
+    internal suspend fun fetchYouTubePlaylistUrl(playlistUrl: String): ImportResponse? = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url(playlistUrl)
+            .header("User-Agent", EXTERNAL_BROWSER_USER_AGENT)
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .get()
+            .build()
+        externalHttpClient.newCall(req).execute().use { response ->
+            if (!response.isSuccessful) return@use null
+            val html = response.body?.string().orEmpty()
+            YouTubePlaylistParser.parseHtml(html)
+        }
+    }
+
+    /** Fetches and parses a public SoundCloud set/track HTML page, hydrating stub track IDs if present. */
+    internal suspend fun fetchSoundCloudPlaylistUrl(
+        soundCloudUrl: String,
+        soundCloudApiBaseUrl: String = "https://api-v2.soundcloud.com"
+    ): ImportResponse? = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url(soundCloudUrl)
+            .header("User-Agent", EXTERNAL_BROWSER_USER_AGENT)
+            .get()
+            .build()
+        val parsedPage = externalHttpClient.newCall(req).execute().use { response ->
+            if (!response.isSuccessful) return@withContext null
+            val html = response.body?.string().orEmpty()
+            SoundCloudHtmlParser.parsePage(html)
+        } ?: return@withContext null
+
+        val allTracks = parsedPage.tracks.toMutableList()
+        val cid = parsedPage.clientId
+        if (!cid.isNullOrBlank() && parsedPage.unresolvedTrackIds.isNotEmpty()) {
+            for (batch in parsedPage.unresolvedTrackIds.chunked(50)) {
+                val idsParam = batch.joinToString(",")
+                val apiUrl = "${soundCloudApiBaseUrl.trimEnd('/')}/tracks?ids=$idsParam&client_id=$cid"
+                val extra = runCatching {
+                    val apiReq = Request.Builder()
+                        .url(apiUrl)
+                        .header("User-Agent", EXTERNAL_BROWSER_USER_AGENT)
+                        .get()
+                        .build()
+                    externalHttpClient.newCall(apiReq).execute().use { resp ->
+                        if (!resp.isSuccessful) emptyList()
+                        else SoundCloudHtmlParser.parseTracksApiJson(resp.body?.string().orEmpty())
+                    }
+                }.getOrDefault(emptyList())
+                allTracks.addAll(extra)
+            }
+        }
+        if (allTracks.isEmpty()) return@withContext null
+        ImportResponse(name = parsedPage.playlistName, tracks = allTracks)
+    }
+
     /**
-     * Full playlist import pipeline: normalizes Spotify links/URIs, reads tracks from `/api/import`
-     * (falling back to Spotify public embed metadata only when non-auth upstream reading fails on a
-     * public Spotify link), and matches every track against Evi's search catalog.
+     * Full playlist import pipeline: normalizes Spotify, YouTube / YouTube Music, and SoundCloud links,
+     * reads tracks from `/api/import` (falling back to public page metadata only when non-auth upstream
+     * reading fails), and matches every track against Evi's search catalog.
      */
     suspend fun importPlaylistFromUrl(
         rawUrl: String,
         onProgress: (ImportProgress) -> Unit = {},
         spotifyEmbedBaseUrl: String = "https://open.spotify.com",
+        youtubePlaylistBaseUrl: String = "https://www.youtube.com",
+        soundCloudApiBaseUrl: String = "https://api-v2.soundcloud.com",
+        soundCloudWebBaseUrl: String? = null,
         concurrency: Int = 6,
         retryPassDelayMs: Long = 3_000L,
         serverBackoffMs: List<Long> = listOf(2_000L, 5_000L, 10_000L, 20_000L),
@@ -451,8 +540,10 @@ class EviApiClient(
         maxJitterMs: Long = 1_500L
     ): ImportMatchResult {
         onProgress(ImportProgress.Reading)
-        val canonicalUrl = SpotifyUrlHelper.canonicalizeForImport(rawUrl, ::resolveShortLink)
+        val canonicalUrl = PlaylistUrlHelper.canonicalizeForImport(rawUrl, ::resolveShortLink)
         val spotifyResource = SpotifyUrlHelper.parseSpotifyResource(canonicalUrl)
+        val ytListId = PlaylistUrlHelper.parseYouTubePlaylistId(canonicalUrl)
+        val isSoundCloud = PlaylistUrlHelper.isSoundCloudUrl(canonicalUrl)
 
         var importError: Throwable? = null
         var imported = try {
@@ -466,11 +557,38 @@ class EviApiClient(
             null
         }
 
-        if (spotifyResource != null && (imported == null || !imported.error.isNullOrBlank() || imported.tracks.isEmpty())) {
-            val embedTarget = "${spotifyEmbedBaseUrl.trimEnd('/')}/embed/${spotifyResource.type}/${spotifyResource.id}"
-            val embedImported = runCatching { fetchSpotifyEmbedUrl(embedTarget) }.getOrNull()
-            if (embedImported != null && embedImported.tracks.isNotEmpty()) {
-                imported = embedImported
+        if (imported == null || !imported.error.isNullOrBlank() || imported.tracks.isEmpty()) {
+            val fallback = when {
+                spotifyResource != null -> {
+                    val embedTarget = "${spotifyEmbedBaseUrl.trimEnd('/')}/embed/${spotifyResource.type}/${spotifyResource.id}"
+                    runCatching { fetchSpotifyEmbedUrl(embedTarget) }.getOrNull()
+                }
+                ytListId != null -> {
+                    val ytTarget = if (youtubePlaylistBaseUrl != "https://www.youtube.com") {
+                        "${youtubePlaylistBaseUrl.trimEnd('/')}/playlist?list=${URLEncoder.encode(ytListId, StandardCharsets.UTF_8.name())}"
+                    } else {
+                        canonicalUrl
+                    }
+                    runCatching { fetchYouTubePlaylistUrl(ytTarget) }.getOrNull()
+                }
+                isSoundCloud -> {
+                    val scTarget = if (!soundCloudWebBaseUrl.isNullOrBlank()) {
+                        val parsed = canonicalUrl.toHttpUrlOrNull()
+                        val pathAndQuery = buildString {
+                            append(parsed?.encodedPath.orEmpty().ifBlank { "/" })
+                            val q = parsed?.encodedQuery
+                            if (!q.isNullOrBlank()) append("?$q")
+                        }
+                        "${soundCloudWebBaseUrl.trimEnd('/')}$pathAndQuery"
+                    } else {
+                        canonicalUrl
+                    }
+                    runCatching { fetchSoundCloudPlaylistUrl(scTarget, soundCloudApiBaseUrl) }.getOrNull()
+                }
+                else -> null
+            }
+            if (fallback != null && fallback.tracks.isNotEmpty()) {
+                imported = fallback
                 importError = null
             }
         }
@@ -531,10 +649,29 @@ class EviApiClient(
     }
 
     suspend fun getHistory(): List<HistoryEntry> =
-        runCatching { getJson<HistoryResponse>("/api/history").plays }.getOrDefault(emptyList())
+        runCatching { getJson<HistoryResponse>("/api/history?recent=200").plays }.getOrDefault(emptyList())
 
-    suspend fun getFriends(): List<FriendItem> =
-        runCatching { getJson<FriendsResponse>("/api/friends").friends }.getOrDefault(emptyList())
+    suspend fun getFriendsData(): FriendsResponse =
+        runCatching { getJson<FriendsResponse>("/api/friends") }.getOrDefault(FriendsResponse())
+
+    suspend fun getFriends(): List<FriendItem> = getFriendsData().friends
+
+    suspend fun friendAction(action: String, target: String): FriendActionResponse {
+        val body = buildJsonObject {
+            put("action", action)
+            put("target", target)
+        }
+        return postJson("/api/friends/action", body)
+    }
+
+    suspend fun getFriendSuggestions(): List<FriendSuggestion> =
+        runCatching { getJson<FriendSuggestionsResponse>("/api/profile/suggestions").people }.getOrDefault(emptyList())
+
+    suspend fun getProfile(codeOrId: String): ProfileResponse {
+        val encoded = URLEncoder.encode(codeOrId.trim(), StandardCharsets.UTF_8.name()).replace("+", "%20")
+        val tzOffsetMin = -(TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000)
+        return getJson("/api/profile/$encoded?tz=$tzOffsetMin")
+    }
 
     // --- Playback Telemetry & Social Activity ---
 

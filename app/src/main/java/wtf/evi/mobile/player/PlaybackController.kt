@@ -61,7 +61,7 @@ class PlaybackController(
     private fun hasPendingTrackChange(): Boolean =
         pendingQueueLoad != null || pendingSkipTargetIndex != null
 
-    private val _state = MutableStateFlow(PlaybackUiState())
+    private val _state = MutableStateFlow(container.playbackStateStore.toInitialUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
 
     fun connect() {
@@ -404,7 +404,14 @@ class PlaybackController(
     fun togglePlayPause() {
         val mc = controller ?: return
         commitPendingSkipIfAny(mc, resumePlay = false)
-        if (mc.isPlaying) mc.pause() else mc.play()
+        if (mc.isPlaying) {
+            mc.pause()
+        } else {
+            if (mc.playbackState == Player.STATE_IDLE && mc.mediaItemCount > 0) {
+                mc.prepare()
+            }
+            mc.play()
+        }
     }
 
     fun seekTo(positionMs: Long) {
@@ -579,11 +586,14 @@ class PlaybackController(
         val cur = _state.value
         if (cur.queue.isEmpty() || cur.currentIndex !in cur.queue.indices) return
         val wasPlaying = mc.isPlaying
+        val wasPrepared = mc.playbackState != Player.STATE_IDLE
         val pos = mc.currentPosition.coerceAtLeast(0L)
         val items = cur.queue.map { toMediaItemWithOfflineCheck(it) }
         cachedQueue = emptyList()
         mc.setMediaItems(items, cur.currentIndex, pos)
-        mc.prepare()
+        if (wasPlaying || wasPrepared) {
+            mc.prepare()
+        }
         if (wasPlaying) mc.play()
         syncFromPlayer(mc, fullQueueRefresh = true)
     }

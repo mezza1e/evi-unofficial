@@ -5,7 +5,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import wtf.evi.mobile.data.model.AudioQuality
+import wtf.evi.mobile.data.model.BecauseYouListenedShelf
+import wtf.evi.mobile.data.model.FriendsResponse
 import wtf.evi.mobile.data.model.LyricsResponse
+import wtf.evi.mobile.data.model.Mix
+import wtf.evi.mobile.data.model.ProfileResponse
 import wtf.evi.mobile.data.model.SearchResponse
 import wtf.evi.mobile.data.model.Song
 import wtf.evi.mobile.data.model.TicketResponse
@@ -115,5 +119,68 @@ class ModelsAndApiTest {
         val weekKey = EviApiClient.currentWeekKey(1)
         assertTrue(weekKey.matches(Regex("""\d{4}-\d{1,2}-\d{1,2}""")))
         assertTrue(EviApiClient.currentDaypart() in setOf("morning", "afternoon", "evening", "night"))
+    }
+
+    @Test
+    fun parsesNestedFriendsAndProfileJsonAndMixHelpers() {
+        val friendsJson = """
+            {
+              "friends": [
+                {
+                  "user": {"id":"u1","username":"alex","displayName":"Alex","code":"ALEX-99"},
+                  "status": "online",
+                  "nowPlaying": {
+                    "song": {"id":"s1","title":"Starboy","artist":"The Weeknd","duration":230},
+                    "playing": true,
+                    "positionMs": 12000
+                  }
+                },
+                {
+                  "user": {"id":"u2","username":"sam","displayName":"Sam","code":"SAM-12"},
+                  "status": "offline",
+                  "nowPlaying": null
+                }
+              ],
+              "requests": [
+                {"user": {"id":"u3","username":"mira","displayName":"Mira","code":"MIRA-7"}, "direction": "incoming"}
+              ]
+            }
+        """.trimIndent()
+        val friendsResp = json.decodeFromString<FriendsResponse>(friendsJson)
+        assertEquals(2, friendsResp.friends.size)
+        assertEquals("Alex", friendsResp.friends[0].resolvedDisplayName)
+        assertEquals("Starboy", friendsResp.friends[0].resolvedSong?.title)
+        assertTrue(friendsResp.friends[0].isListeningNow)
+        assertTrue(friendsResp.friends[1].isOffline)
+        assertEquals(1, friendsResp.requests.size)
+        assertEquals("incoming", friendsResp.requests[0].direction)
+
+        val profileJson = """
+            {
+              "user": {"id":"u1","username":"alex","displayName":"Alex","code":"ALEX-99"},
+              "prefs": {"bio":"Night listener"},
+              "stats": {"friends":12,"following":8,"uniqueTracks":340},
+              "listening": {"seconds":36000,"month":{"plays":215,"artists":42,"daily":[1,5,3]}},
+              "taste": {
+                "range":"month",
+                "tracks":[{"song":{"id":"s1","title":"Starboy","artist":"The Weeknd","duration":230},"plays":24}],
+                "artists":[{"id":"a1","name":"The Weeknd","plays":60}]
+              },
+              "playlists":[{"id":"pl1","name":"Favorites","count":15}],
+              "viewer":{"self":false,"friends":true}
+            }
+        """.trimIndent()
+        val profile = json.decodeFromString<ProfileResponse>(profileJson)
+        assertEquals(10.0, profile.totalHoursListened, 0.01)
+        assertEquals(340, profile.stats.uniqueTracks)
+        assertEquals(215, profile.listening.month?.plays)
+        assertEquals("Starboy", profile.taste?.tracks?.firstOrNull()?.song?.title)
+        assertTrue(profile.viewer.friends)
+
+        val mix = Mix(index = 1, artistNames = listOf("The Weeknd", "Daft Punk"))
+        assertEquals("Daily Mix 1", mix.resolvedTitle())
+        assertTrue(mix.resolvedSubtitle().contains("The Weeknd, Daft Punk"))
+        val shelf = BecauseYouListenedShelf(seed = Song(id = "s1", title = "Starboy"))
+        assertEquals("Starboy", shelf.seed.title)
     }
 }

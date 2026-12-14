@@ -28,6 +28,16 @@ import kotlin.math.abs
 import kotlin.random.Random
 
 /**
+ * Parsed external playlist provider kind for canonicalization and public fallback extraction.
+ */
+enum class ImportProvider {
+    SPOTIFY,
+    YOUTUBE,
+    SOUNDCLOUD,
+    OTHER
+}
+
+/**
  * Parsed Spotify resource identifier extracted from an `open.spotify.com` URL or `spotify:` URI.
  */
 data class SpotifyResource(
@@ -39,6 +49,137 @@ data class SpotifyResource(
 
     val embedUrl: String
         get() = "https://open.spotify.com/embed/$type/$id"
+}
+
+/**
+ * Normalizes and routes external playlist URLs across Spotify, YouTube, YouTube Music,
+ * SoundCloud, Apple Music, and Deezer, including mobile share shortlinks.
+ */
+object PlaylistUrlHelper {
+    private val embeddedLinkRegex = Regex("""(https?://\S+|spotify:(?:user:[^:]+:)?[A-Za-z]+:[A-Za-z0-9]+)""", RegexOption.IGNORE_CASE)
+    private val bareDomainRegex = Regex("""^(?:[a-z0-9-]+\.)+[a-z]{2,}(?:[/?#].*|$)""", RegexOption.IGNORE_CASE)
+    private val youtubeHosts = setOf("youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be")
+    private val soundCloudHosts = setOf("soundcloud.com", "www.soundcloud.com", "m.soundcloud.com")
+    private val soundCloudShortHosts = setOf("on.soundcloud.com", "soundcloud.app.goo.gl", "snd.sc")
+
+    fun extractUrl(rawInput: String): String {
+        val cleaned = rawInput.trim()
+            .removePrefix("<")
+            .removeSuffix(">")
+            .trim()
+        if (cleaned.isEmpty()) return ""
+        val firstToken = cleaned.split(Regex("\\s+")).firstOrNull().orEmpty()
+        val candidate = if (firstToken.startsWith("http://", ignoreCase = true) ||
+            firstToken.startsWith("https://", ignoreCase = true) ||
+            firstToken.startsWith("spotify:", ignoreCase = true)
+        ) {
+            firstToken.trimEnd(',', '.', ';', ')', ']', '>')
+        } else {
+            embeddedLinkRegex.find(cleaned)?.value?.trimEnd(',', '.', ';', ')', ']', '>') ?: cleaned
+        }
+        return when {
+            candidate.startsWith("http://", ignoreCase = true) ->
+                "https://" + candidate.substring(7)
+            !candidate.contains("://") &&
+                !candidate.startsWith("spotify:", ignoreCase = true) &&
+                bareDomainRegex.matches(candidate) ->
+                "https://$candidate"
+            else -> candidate
+        }
+    }
+
+    fun isShortLink(rawUrl: String): Boolean {
+        if (SpotifyUrlHelper.isSpotifyShortLink(rawUrl)) return true
+        val host = extractUrl(rawUrl).toHttpUrlOrNull()?.host?.lowercase(Locale.ROOT) ?: return false
+        return host in soundCloudShortHosts
+    }
+
+    fun parseYouTubePlaylistId(rawUrl: String): String? {
+        val httpUrl = extractUrl(rawUrl).toHttpUrlOrNull() ?: return null
+        val host = httpUrl.host.lowercase(Locale.ROOT)
+        if (host !in youtubeHosts) return null
+        val listParam = httpUrl.queryParameter("list")?.trim()?.takeIf { it.isNotBlank() }
+        if (listParam != null) return listParam
+        // Handle YouTube Music browse URLs like /browse/VLPL...
+        val segments = httpUrl.pathSegments
+        if (segments.size >= 2 && segments[0].equals("browse", ignoreCase = true)) {
+            val browseId = segments[1]
+            if (browseId.startsWith("VL") && browseId.length > 4) {
+                return browseId.removePrefix("VL")
+            }
+        }
+        return null
+    }
+
+    fun isYouTubeUrl(rawUrl: String): Boolean {
+        val host = extractUrl(rawUrl).toHttpUrlOrNull()?.host?.lowercase(Locale.ROOT) ?: return false
+        return host in youtubeHosts
+    }
+
+    fun isSoundCloudUrl(rawUrl: String): Boolean {
+        val host = extractUrl(rawUrl).toHttpUrlOrNull()?.host?.lowercase(Locale.ROOT) ?: return false
+        return host in soundCloudHosts || host in soundCloudShortHosts
+    }
+
+    fun detectProvider(rawUrl: String): ImportProvider = when {
+        SpotifyUrlHelper.parseSpotifyResource(rawUrl) != null -> ImportProvider.SPOTIFY
+        isYouTubeUrl(rawUrl) -> ImportProvider.YOUTUBE
+        isSoundCloudUrl(rawUrl) -> ImportProvider.SOUNDCLOUD
+        else -> ImportProvider.OTHER
+    }
+
+    fun normalizeUrl(rawInput: String): String {
+        val extracted = extractUrl(rawInput)
+        SpotifyUrlHelper.parseSpotifyResource(extracted)?.let { return it.canonicalUrl }
+
+        val httpUrl = extracted.toHttpUrlOrNull() ?: return extracted
+        val host = httpUrl.host.lowercase(Locale.ROOT)
+        if (host in youtubeHosts) {
+            val listId = parseYouTubePlaylistId(extracted)
+            if (listId != null) {
+                return "https://www.youtube.com/playlist?list=$listId"
+            }
+            if (host == "youtu.be") {
+                val videoId = httpUrl.pathSegments.firstOrNull { it.isNotBlank() }
+                if (!videoId.isNullOrBlank()) {
+                    return "https://www.youtube.com/watch?v=$videoId"
+                }
+            }
+            val cleanHost = if (host == "m.youtube.com") "www.youtube.com" else host
+            return httpUrl.newBuilder()
+                .scheme("https")
+                .host(cleanHost)
+                .removeAllQueryParameters("si")
+                .removeAllQueryParameters("feature")
+                .build()
+                .toString()
+        }
+
+        if (host in soundCloudHosts) {
+            val builder = httpUrl.newBuilder()
+                .scheme("https")
+                .host("soundcloud.com")
+            for (param in listOf("si", "ref", "utm_source", "utm_medium", "utm_campaign", "utm_content")) {
+                builder.removeAllQueryParameters(param)
+            }
+            return builder.build().toString().trimEnd('?')
+        }
+
+        return extracted
+    }
+
+    suspend fun canonicalizeForImport(
+        rawInput: String,
+        resolveRedirect: suspend (String) -> String
+    ): String {
+        val extracted = extractUrl(rawInput)
+        val resolved = if (isShortLink(extracted)) {
+            runCatching { resolveRedirect(extracted) }.getOrDefault(extracted)
+        } else {
+            extracted
+        }
+        return normalizeUrl(resolved)
+    }
 }
 
 /**
@@ -66,25 +207,13 @@ sealed interface ImportProgress {
  * `/intl-xx/` localized links, `/embed/` links, and `spotify.link` / `spoti.fi` shortlinks).
  */
 object SpotifyUrlHelper {
-    private val embeddedLinkRegex = Regex("""(https?://\S+|spotify:[A-Za-z]+:[A-Za-z0-9]+)""", RegexOption.IGNORE_CASE)
-    private val spotifyUriRegex = Regex("""^spotify:(playlist|album|track):([A-Za-z0-9]+)$""", RegexOption.IGNORE_CASE)
+    private val spotifyUriRegex = Regex("""^spotify:(?:user:[^:]+:)?(playlist|album|track):([A-Za-z0-9]+)$""", RegexOption.IGNORE_CASE)
     private val spotifyPathRegex = Regex("""^/(?:embed/)?(?:intl-[^/]+/)?(playlist|album|track)/([A-Za-z0-9]+)/?$""", RegexOption.IGNORE_CASE)
     private val spotifyHosts = setOf("open.spotify.com", "play.spotify.com")
     private val shortLinkHosts = setOf("spotify.link", "spoti.fi", "spotify.app.link")
 
     /** Extracts the primary URL or Spotify URI from clipboard/share-sheet text. */
-    fun extractUrl(rawInput: String): String {
-        val trimmed = rawInput.trim()
-        if (trimmed.isEmpty()) return ""
-        val firstToken = trimmed.split(Regex("\\s+")).firstOrNull().orEmpty()
-        if (firstToken.startsWith("http://", ignoreCase = true) ||
-            firstToken.startsWith("https://", ignoreCase = true) ||
-            firstToken.startsWith("spotify:", ignoreCase = true)
-        ) {
-            return firstToken.trimEnd(',', '.', ';', ')', ']')
-        }
-        return embeddedLinkRegex.find(trimmed)?.value?.trimEnd(',', '.', ';', ')', ']') ?: trimmed
-    }
+    fun extractUrl(rawInput: String): String = PlaylistUrlHelper.extractUrl(rawInput)
 
     /** Returns the [SpotifyResource] when [rawUrl] points to a Spotify playlist, album, or track. */
     fun parseSpotifyResource(rawUrl: String): SpotifyResource? {
@@ -112,10 +241,7 @@ object SpotifyUrlHelper {
     }
 
     /** Converts Spotify URIs, localized URLs, and embed links to clean `open.spotify.com` URLs. */
-    fun normalizeUrl(rawInput: String): String {
-        val extracted = extractUrl(rawInput)
-        return parseSpotifyResource(extracted)?.canonicalUrl ?: extracted
-    }
+    fun normalizeUrl(rawInput: String): String = PlaylistUrlHelper.normalizeUrl(rawInput)
 
     /**
      * Resolves mobile Spotify shortlinks via [resolveRedirect] and canonicalizes Spotify links
@@ -124,15 +250,7 @@ object SpotifyUrlHelper {
     suspend fun canonicalizeForImport(
         rawInput: String,
         resolveRedirect: suspend (String) -> String
-    ): String {
-        val extracted = extractUrl(rawInput)
-        val resolved = if (isSpotifyShortLink(extracted)) {
-            runCatching { resolveRedirect(extracted) }.getOrDefault(extracted)
-        } else {
-            extracted
-        }
-        return normalizeUrl(resolved)
-    }
+    ): String = PlaylistUrlHelper.canonicalizeForImport(rawInput, resolveRedirect)
 }
 
 /**
@@ -220,6 +338,353 @@ object SpotifyEmbedParser {
 
     private fun JsonElement.strOrEmpty(): String =
         (this as? JsonPrimitive)?.contentOrNull.orEmpty()
+}
+
+/** Extracts a balanced `{...}` or `[...]` JSON payload starting at [startIndex] while respecting string escapes. */
+internal fun extractBalancedJsonPayload(source: String, startIndex: Int): String? {
+    if (startIndex !in source.indices) return null
+    val openChar = source[startIndex]
+    val closeChar = when (openChar) {
+        '{' -> '}'
+        '[' -> ']'
+        else -> return null
+    }
+    var depth = 0
+    var inString = false
+    var escaped = false
+    for (i in startIndex until source.length) {
+        val ch = source[i]
+        if (inString) {
+            if (escaped) {
+                escaped = false
+            } else if (ch == '\\') {
+                escaped = true
+            } else if (ch == '"') {
+                inString = false
+            }
+            continue
+        }
+        when (ch) {
+            '"' -> inString = true
+            openChar -> depth++
+            closeChar -> {
+                depth--
+                if (depth == 0) {
+                    return source.substring(startIndex, i + 1)
+                }
+            }
+        }
+    }
+    return null
+}
+
+/**
+ * Parses public YouTube and YouTube Music playlist HTML (`ytInitialData`) into an [ImportResponse]
+ * supporting both classic `playlistVideoRenderer` and modern `lockupViewModel` structures.
+ */
+object YouTubePlaylistParser {
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val initialDataPrefixRegex = Regex(
+        """(?:var\s+ytInitialData|window\[\s*["']ytInitialData["']\s*\])\s*=\s*(?=\{)"""
+    )
+    private val videoNoiseRegex = Regex(
+        """\s*[(\[](?:official\s+(?:music\s+)?(?:video|audio|lyric(?:s)?\s+video|visualizer)|music\s+video|lyric(?:s)?(?:\s+video)?|audio|visualizer|hd|4k|hq|explicit|clean|mv)[)\]]""",
+        RegexOption.IGNORE_CASE
+    )
+    private val trailingTopicRegex = Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE)
+    private val dashSplitRegex = Regex("""\s+[-–—]\s+""")
+
+    fun parseHtml(html: String): ImportResponse? {
+        val match = initialDataPrefixRegex.find(html) ?: return null
+        val jsonText = extractBalancedJsonPayload(html, match.range.last + 1) ?: return null
+        val root = runCatching { json.parseToJsonElement(jsonText).jsonObject }.getOrNull() ?: return null
+
+        val rawTitle = root["metadata"]?.objOrNull()
+            ?.get("playlistMetadataRenderer")?.objOrNull()
+            ?.get("title")?.strOrNull()
+            ?: root["header"]?.objOrNull()
+                ?.get("playlistHeaderRenderer")?.objOrNull()
+                ?.get("title")?.let(::extractTextRuns)
+            ?: root["header"]?.objOrNull()
+                ?.get("pageHeaderRenderer")?.objOrNull()
+                ?.get("pageTitle")?.strOrNull()
+            ?: ""
+        val playlistName = rawTitle.trim().ifBlank { "YouTube Playlist" }
+
+        val tracks = mutableListOf<ImportedTrack>()
+        collectTracks(root, tracks)
+        if (tracks.isEmpty()) return null
+        return ImportResponse(name = playlistName, tracks = tracks)
+    }
+
+    private fun collectTracks(element: JsonElement, out: MutableList<ImportedTrack>) {
+        when (element) {
+            is JsonObject -> {
+                element["playlistVideoRenderer"]?.objOrNull()?.let { renderer ->
+                    parseClassicVideoRenderer(renderer)?.let(out::add)
+                    return
+                }
+                element["playlistPanelVideoRenderer"]?.objOrNull()?.let { renderer ->
+                    parseClassicVideoRenderer(renderer)?.let(out::add)
+                    return
+                }
+                element["lockupViewModel"]?.objOrNull()?.let { lockup ->
+                    parseLockupViewModel(lockup)?.let(out::add)
+                    return
+                }
+                element["musicResponsiveListItemRenderer"]?.objOrNull()?.let { item ->
+                    parseYtMusicItem(item)?.let(out::add)
+                    return
+                }
+                for (child in element.values) {
+                    collectTracks(child, out)
+                }
+            }
+            is JsonArray -> {
+                for (child in element) {
+                    collectTracks(child, out)
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun parseClassicVideoRenderer(obj: JsonObject): ImportedTrack? {
+        val rawTitle = extractTextRuns(obj["title"]).orEmpty()
+        if (rawTitle.isBlank() ||
+            rawTitle.equals("[Deleted video]", ignoreCase = true) ||
+            rawTitle.equals("[Private video]", ignoreCase = true)
+        ) {
+            return null
+        }
+        val rawChannel = extractTextRuns(obj["shortBylineText"])
+            ?: extractTextRuns(obj["longBylineText"])
+            ?: ""
+        val durationSec = obj["lengthSeconds"]?.strOrNull()?.toDoubleOrNull()
+            ?: parseDurationClock(extractTextRuns(obj["lengthText"]).orEmpty())
+        val (title, artist) = normalizeYouTubeTrackMetadata(rawTitle, rawChannel)
+        if (title.isBlank() || artist.isBlank()) return null
+        return ImportedTrack(title = title, artist = artist, duration = durationSec)
+    }
+
+    private fun parseLockupViewModel(obj: JsonObject): ImportedTrack? {
+        val meta = obj["lockupMetadataViewModel"]?.objOrNull() ?: return null
+        val rawTitle = meta["title"]?.objOrNull()?.get("content")?.strOrNull().orEmpty()
+        if (rawTitle.isBlank()) return null
+
+        val rows = meta["metadata"]?.objOrNull()
+            ?.get("contentMetadataViewModel")?.objOrNull()
+            ?.get("metadataRows") as? JsonArray
+        val rawChannel = rows?.firstOrNull()?.objOrNull()
+            ?.get("metadataParts")?.let { it as? JsonArray }
+            ?.firstOrNull()?.objOrNull()
+            ?.get("text")?.objOrNull()
+            ?.get("content")?.strOrNull()
+            .orEmpty()
+
+        val durationText = findFirstBadgeDuration(obj["contentImage"])
+        val durationSec = parseDurationClock(durationText)
+        val (title, artist) = normalizeYouTubeTrackMetadata(rawTitle, rawChannel)
+        if (title.isBlank() || artist.isBlank()) return null
+        return ImportedTrack(title = title, artist = artist, duration = durationSec)
+    }
+
+    private fun parseYtMusicItem(obj: JsonObject): ImportedTrack? {
+        val flex = obj["flexColumns"] as? JsonArray ?: return null
+        val rawTitle = flex.getOrNull(0)?.objOrNull()
+            ?.get("musicResponsiveListItemFlexColumnRenderer")?.objOrNull()
+            ?.get("text")?.let(::extractTextRuns).orEmpty()
+        val rawArtist = flex.getOrNull(1)?.objOrNull()
+            ?.get("musicResponsiveListItemFlexColumnRenderer")?.objOrNull()
+            ?.get("text")?.let { runsObj ->
+                val runs = (runsObj.objOrNull()?.get("runs") as? JsonArray).orEmpty()
+                runs.firstOrNull()?.objOrNull()?.get("text")?.strOrNull() ?: extractTextRuns(runsObj)
+            }.orEmpty()
+        val fixed = obj["fixedColumns"] as? JsonArray
+        val durationText = fixed?.firstOrNull()?.objOrNull()
+            ?.get("musicResponsiveListItemFixedColumnRenderer")?.objOrNull()
+            ?.get("text")?.let(::extractTextRuns).orEmpty()
+        val (title, artist) = normalizeYouTubeTrackMetadata(rawTitle, rawArtist)
+        if (title.isBlank() || artist.isBlank()) return null
+        return ImportedTrack(title = title, artist = artist, duration = parseDurationClock(durationText))
+    }
+
+    private fun findFirstBadgeDuration(element: JsonElement?): String {
+        if (element == null) return ""
+        val overlays = element.objOrNull()
+            ?.get("thumbnailViewModel")?.objOrNull()
+            ?.get("overlays") as? JsonArray ?: return ""
+        for (ov in overlays) {
+            val badges = ov.objOrNull()
+                ?.get("thumbnailBottomOverlayViewModel")?.objOrNull()
+                ?.get("badges") as? JsonArray ?: continue
+            for (badge in badges) {
+                val txt = badge.objOrNull()
+                    ?.get("thumbnailBadgeViewModel")?.objOrNull()
+                    ?.get("text")?.strOrNull()
+                if (!txt.isNullOrBlank() && txt.contains(':')) return txt
+            }
+        }
+        return ""
+    }
+
+    internal fun normalizeYouTubeTrackMetadata(rawTitle: String, rawChannel: String): Pair<String, String> {
+        var cleanedTitle = rawTitle.replace(videoNoiseRegex, " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        val cleanedChannel = rawChannel.replace(trailingTopicRegex, "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+        val splitMatch = dashSplitRegex.find(cleanedTitle)
+        if (splitMatch != null) {
+            val left = cleanedTitle.substring(0, splitMatch.range.first).trim()
+            val right = cleanedTitle.substring(splitMatch.range.last + 1).trim()
+            if (left.isNotBlank() && right.isNotBlank()) {
+                return right to left
+            }
+        }
+        return cleanedTitle to cleanedChannel
+    }
+
+    internal fun parseDurationClock(raw: String): Double {
+        val parts = raw.trim().split(':').mapNotNull { it.toLongOrNull() }
+        return when (parts.size) {
+            2 -> (parts[0] * 60L + parts[1]).toDouble()
+            3 -> (parts[0] * 3600L + parts[1] * 60L + parts[2]).toDouble()
+            else -> 0.0
+        }
+    }
+
+    private fun extractTextRuns(el: JsonElement?): String? {
+        val obj = el?.objOrNull() ?: return null
+        obj["simpleText"]?.strOrNull()?.let { return it }
+        val runs = obj["runs"] as? JsonArray ?: return null
+        return runs.mapNotNull { it.objOrNull()?.get("text")?.strOrNull() }
+            .joinToString("")
+            .trim()
+            .takeIf { it.isNotBlank() }
+    }
+
+    private fun JsonElement.objOrNull(): JsonObject? = this as? JsonObject
+    private fun JsonElement.strOrNull(): String? = (this as? JsonPrimitive)?.contentOrNull
+}
+
+/** Result of parsing SoundCloud hydration HTML before optional batch track ID hydration. */
+data class SoundCloudParsedPage(
+    val playlistName: String,
+    val tracks: List<ImportedTrack>,
+    val clientId: String? = null,
+    val unresolvedTrackIds: List<Long> = emptyList()
+)
+
+/**
+ * Parses public SoundCloud playlist, album/set, likes, and track HTML (`window.__sc_hydration`)
+ * into [ImportedTrack] entries.
+ */
+object SoundCloudHtmlParser {
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val hydrationPrefixRegex = Regex("""window\.__sc_hydration\s*=\s*(?=\[)""")
+    private val dashSplitRegex = Regex("""\s+[-–—]\s+""")
+
+    fun parsePage(html: String): SoundCloudParsedPage? {
+        val match = hydrationPrefixRegex.find(html) ?: return null
+        val jsonText = extractBalancedJsonPayload(html, match.range.last + 1) ?: return null
+        val entries = runCatching { json.parseToJsonElement(jsonText).jsonArray }.getOrNull() ?: return null
+
+        var clientId: String? = null
+        var playlistTitle: String? = null
+        val tracks = mutableListOf<ImportedTrack>()
+        val unresolvedIds = mutableListOf<Long>()
+
+        for (entry in entries) {
+            val obj = entry as? JsonObject ?: continue
+            val kind = (obj["hydratable"] as? JsonPrimitive)?.contentOrNull ?: continue
+            val data = obj["data"] as? JsonObject ?: continue
+            when (kind) {
+                "apiClient" -> {
+                    clientId = (data["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                }
+                "playlist" -> {
+                    playlistTitle = (data["title"] as? JsonPrimitive)?.contentOrNull?.trim()
+                    val rawTracks = data["tracks"] as? JsonArray ?: continue
+                    for (t in rawTracks) {
+                        val tObj = t as? JsonObject ?: continue
+                        val parsed = parseTrackObject(tObj)
+                        if (parsed != null) {
+                            tracks.add(parsed)
+                        } else {
+                            val id = (tObj["id"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+                            if (id != null) unresolvedIds.add(id)
+                        }
+                    }
+                }
+                "sound" -> {
+                    if (tracks.isEmpty()) {
+                        parseTrackObject(data)?.let {
+                            tracks.add(it)
+                            if (playlistTitle.isNullOrBlank()) {
+                                playlistTitle = it.title
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (tracks.isEmpty() && unresolvedIds.isEmpty()) return null
+        return SoundCloudParsedPage(
+            playlistName = playlistTitle?.takeIf { it.isNotBlank() } ?: "SoundCloud Playlist",
+            tracks = tracks,
+            clientId = clientId,
+            unresolvedTrackIds = unresolvedIds
+        )
+    }
+
+    fun parseHtml(html: String): ImportResponse? {
+        val page = parsePage(html) ?: return null
+        if (page.tracks.isEmpty()) return null
+        return ImportResponse(name = page.playlistName, tracks = page.tracks)
+    }
+
+    fun parseTracksApiJson(jsonArrayText: String): List<ImportedTrack> {
+        val arr = runCatching { json.parseToJsonElement(jsonArrayText).jsonArray }.getOrNull() ?: return emptyList()
+        return arr.mapNotNull { (it as? JsonObject)?.let(::parseTrackObject) }
+    }
+
+    internal fun parseTrackObject(obj: JsonObject): ImportedTrack? {
+        val rawTitle = (obj["title"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        if (rawTitle.isBlank()) return null
+        val publisherArtist = (obj["publisher_metadata"] as? JsonObject)
+            ?.get("artist")
+            ?.let { (it as? JsonPrimitive)?.contentOrNull?.trim() }
+            .orEmpty()
+        val uploader = (obj["user"] as? JsonObject)
+            ?.get("username")
+            ?.let { (it as? JsonPrimitive)?.contentOrNull?.trim() }
+            .orEmpty()
+        val rawArtist = publisherArtist.ifBlank { uploader }
+
+        val splitMatch = dashSplitRegex.find(rawTitle)
+        val (title, artist) = if (publisherArtist.isBlank() && splitMatch != null) {
+            val left = rawTitle.substring(0, splitMatch.range.first).trim()
+            val right = rawTitle.substring(splitMatch.range.last + 1).trim()
+            if (left.isNotBlank() && right.isNotBlank()) right to left else rawTitle to rawArtist
+        } else {
+            rawTitle to rawArtist
+        }
+        if (title.isBlank() || artist.isBlank()) return null
+
+        val rawDurationMs = (obj["duration"] as? JsonPrimitive)?.doubleOrNull
+            ?: (obj["full_duration"] as? JsonPrimitive)?.doubleOrNull
+            ?: 0.0
+        val durationSec = if (rawDurationMs > 1000.0) rawDurationMs / 1000.0 else rawDurationMs
+        val isrc = (obj["publisher_metadata"] as? JsonObject)
+            ?.get("isrc")
+            ?.let { (it as? JsonPrimitive)?.contentOrNull?.trim() }
+            .orEmpty()
+        return ImportedTrack(title = title, artist = artist, duration = durationSec, isrc = isrc)
+    }
 }
 
 /**

@@ -49,6 +49,7 @@ import wtf.evi.mobile.EviApplication
 import wtf.evi.mobile.MainActivity
 import wtf.evi.mobile.R
 import wtf.evi.mobile.data.model.Song
+import wtf.evi.mobile.data.store.SavedPlaybackState
 import java.util.concurrent.atomic.AtomicBoolean
 
 @OptIn(UnstableApi::class)
@@ -72,6 +73,8 @@ class EviPlaybackService : MediaSessionService() {
     private val pendingForceFreshDecoder = AtomicBoolean(false)
     private var queueGeneration: Long = 0L
     private var isAppendingRadio: Boolean = false
+    private var isRestoringPlaybackState: Boolean = false
+    private var pendingRestoreMediaId: String? = null
     private var suppressNextRebuildTimeline: Boolean = false
     private var suppressNextRebuildTransition: Boolean = false
     private var accumulatedListenMs: Long = 0L
@@ -181,6 +184,7 @@ class EviPlaybackService : MediaSessionService() {
 
         exoPlayer = buildConfiguredExoPlayer(freshSessionId = null)
         sessionPlayer = EviForwardingPlayer(exoPlayer)
+        restorePersistedPlaybackState()
 
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -215,6 +219,7 @@ class EviPlaybackService : MediaSessionService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        persistCurrentPlaybackState(forceSave = true, forceCommit = true)
         val player = mediaSession?.player
         if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
             stopSelf()
@@ -222,6 +227,7 @@ class EviPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        persistCurrentPlaybackState(forceSave = true, forceCommit = true)
         flushListenStats()
         errorRetryJob?.cancel()
         audioRecoveryJob?.cancel()
@@ -256,6 +262,82 @@ class EviPlaybackService : MediaSessionService() {
                 nm.createNotificationChannel(channel)
             }
         }
+    }
+
+    private fun toMediaItemWithOfflineCheck(song: Song, isAutoplay: Boolean = false): MediaItem {
+        val quality = container.settingsStore.settings.value.audioQuality
+        val localAudio = container.downloadStore.getDownloadedAudioFile(song.id)
+        val localThumb = container.downloadStore.getDownloadedThumbFile(song.id)
+        return MediaItemMapper.toMediaItem(song, quality, localAudio, localThumb, isAutoplay = isAutoplay)
+    }
+
+    private fun restorePersistedPlaybackState() {
+        val saved = container.playbackStateStore.load() ?: return
+        val items = saved.queue.mapIndexed { idx, song ->
+            val hydratedSong = if (idx == saved.currentIndex && song.duration <= 0.0 && saved.durationMs > 0L) {
+                song.copy(duration = saved.durationMs / 1000.0)
+            } else {
+                song
+            }
+            toMediaItemWithOfflineCheck(hydratedSong)
+        }
+        val restoredSong = saved.queue.getOrNull(saved.currentIndex)
+        isRestoringPlaybackState = true
+        pendingRestoreMediaId = restoredSong?.id
+        try {
+            exoPlayer.playWhenReady = false
+            exoPlayer.shuffleModeEnabled = saved.shuffleEnabled
+            exoPlayer.repeatMode = saved.repeatMode
+            exoPlayer.setMediaItems(items, saved.currentIndex, saved.positionMs)
+            lastSongFractionRef = restoredSong
+            lastSongPositionMs = saved.positionMs
+            lastReportedSongId = restoredSong?.id
+        } finally {
+            isRestoringPlaybackState = false
+        }
+        refreshCustomLayout()
+    }
+
+    private fun persistCurrentPlaybackState(
+        forceSave: Boolean = false,
+        forceCommit: Boolean = false
+    ) {
+        if (isRestoringPlaybackState || rebuildJob?.isActive == true) return
+        val count = exoPlayer.mediaItemCount
+        val idx = exoPlayer.currentMediaItemIndex
+        if (count <= 0 || idx !in 0 until count) return
+
+        val queue = buildList(count) {
+            for (i in 0 until count) {
+                MediaItemMapper.fromMediaItem(exoPlayer.getMediaItemAt(i))?.let { add(it) }
+            }
+        }
+        if (idx !in queue.indices) return
+
+        val currentSong = queue[idx]
+        val rawPos = if (exoPlayer.playbackState == Player.STATE_ENDED) {
+            0L
+        } else {
+            exoPlayer.currentPosition.coerceAtLeast(0L)
+        }
+        val effectiveDur = EviMediaSourceSupport.resolveEffectiveDurationMs(
+            playerDurationMs = exoPlayer.duration,
+            metadataDurationMs = currentSong.durationMs,
+            previousDurationMs = 0L
+        )
+        container.playbackStateStore.save(
+            SavedPlaybackState(
+                queue = queue,
+                currentIndex = idx,
+                positionMs = rawPos,
+                durationMs = effectiveDur,
+                shuffleEnabled = exoPlayer.shuffleModeEnabled,
+                repeatMode = exoPlayer.repeatMode,
+                updatedAtMs = System.currentTimeMillis()
+            ),
+            forceSave = forceSave,
+            forceCommit = forceCommit
+        )
     }
 
     private fun refreshCustomLayout() {
@@ -440,12 +522,9 @@ class EviPlaybackService : MediaSessionService() {
             }
 
             if (fresh.isNotEmpty()) {
-                val quality = container.settingsStore.settings.value.audioQuality
                 val insertStart = exoPlayer.mediaItemCount
                 val items = fresh.map { song ->
-                    val localAudio = container.downloadStore.getDownloadedAudioFile(song.id)
-                    val localThumb = container.downloadStore.getDownloadedThumbFile(song.id)
-                    MediaItemMapper.toMediaItem(song, quality, localAudio, localThumb, isAutoplay = true)
+                    toMediaItemWithOfflineCheck(song, isAutoplay = true)
                 }
                 isAppendingRadio = true
                 try {
@@ -486,6 +565,7 @@ class EviPlaybackService : MediaSessionService() {
     private fun startTelemetryLoop() {
         statsTickJob = serviceScope.launch {
             var heartbeatCounter = 0
+            var persistPosCounter = 0
             while (true) {
                 delay(1000L)
                 val current = MediaItemMapper.fromMediaItem(exoPlayer.currentMediaItem)
@@ -495,6 +575,13 @@ class EviPlaybackService : MediaSessionService() {
                     if (accumulatedListenMs >= 30_000L) {
                         flushListenStats()
                     }
+                    persistPosCounter++
+                    if (persistPosCounter >= 5) {
+                        persistPosCounter = 0
+                        persistCurrentPlaybackState()
+                    }
+                } else {
+                    persistPosCounter = 0
                 }
                 heartbeatCounter++
                 if (heartbeatCounter >= 15) {
@@ -527,11 +614,13 @@ class EviPlaybackService : MediaSessionService() {
         private var errorRetryCount = 0
 
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            if (isRestoringPlaybackState) return
             if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED && !isAppendingRadio) {
                 if (suppressNextRebuildTimeline) {
                     suppressNextRebuildTimeline = false
                     return
                 }
+                pendingRestoreMediaId = null
                 queueGeneration++
                 cancelPendingRadioFetch()
                 rebuildJob?.cancel()
@@ -541,9 +630,19 @@ class EviPlaybackService : MediaSessionService() {
                 audioInitTimeoutJob?.cancel()
                 audioInitTimeoutJob = null
             }
+            if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
+                persistCurrentPlaybackState(forceSave = true)
+            }
+        }
+
+        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+            if (!isRestoringPlaybackState) {
+                persistCurrentPlaybackState(forceSave = true)
+            }
         }
 
         override fun onRepeatModeChanged(repeatMode: Int) {
+            if (isRestoringPlaybackState) return
             trimAutoplayJob?.cancel()
             trimAutoplayJob = null
             if (repeatMode != Player.REPEAT_MODE_OFF) {
@@ -559,6 +658,7 @@ class EviPlaybackService : MediaSessionService() {
             } else if (repeatMode == Player.REPEAT_MODE_OFF) {
                 ensureAutoplayRadioIfNeeded(forceJumpToNext = false)
             }
+            persistCurrentPlaybackState(forceSave = true)
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -575,12 +675,20 @@ class EviPlaybackService : MediaSessionService() {
                     if (exoPlayer.isPlaying && !audioHealthTracker.audioPositionAdvancing) {
                         scheduleAudioInitTimeoutCheck()
                     }
+                    persistCurrentPlaybackState(forceSave = false)
                 }
-                Player.STATE_BUFFERING, Player.STATE_IDLE, Player.STATE_ENDED -> {
+                Player.STATE_BUFFERING, Player.STATE_IDLE -> {
                     audioRecoveryJob?.cancel()
                     audioRecoveryJob = null
                     audioInitTimeoutJob?.cancel()
                     audioInitTimeoutJob = null
+                }
+                Player.STATE_ENDED -> {
+                    audioRecoveryJob?.cancel()
+                    audioRecoveryJob = null
+                    audioInitTimeoutJob?.cancel()
+                    audioInitTimeoutJob = null
+                    persistCurrentPlaybackState(forceSave = true)
                 }
             }
         }
@@ -603,10 +711,24 @@ class EviPlaybackService : MediaSessionService() {
                 ) {
                     EviMediaSourceSupport.evictMemoryCache(cacheKey)
                 }
+            } else if (reason == Player.DISCONTINUITY_REASON_SEEK && !isRestoringPlaybackState) {
+                persistCurrentPlaybackState(forceSave = true)
             }
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (isRestoringPlaybackState) return
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED &&
+                mediaItem?.mediaId != null &&
+                mediaItem.mediaId == pendingRestoreMediaId &&
+                exoPlayer.playbackState == Player.STATE_IDLE &&
+                !exoPlayer.playWhenReady
+            ) {
+                pendingRestoreMediaId = null
+                refreshCustomLayout()
+                return
+            }
+            pendingRestoreMediaId = null
             errorRetryJob?.cancel()
             errorRetryJob = null
             errorRetryCount = 0
@@ -664,6 +786,7 @@ class EviPlaybackService : MediaSessionService() {
             lastSongFractionRef = song
             lastSongPositionMs = 0L
             refreshCustomLayout()
+            persistCurrentPlaybackState(forceSave = true)
 
             if (song != null && song.id != lastReportedSongId) {
                 lastReportedSongId = song.id
@@ -682,6 +805,9 @@ class EviPlaybackService : MediaSessionService() {
                 flushListenStats()
                 audioInitTimeoutJob?.cancel()
                 audioInitTimeoutJob = null
+                if (!isRestoringPlaybackState) {
+                    persistCurrentPlaybackState(forceSave = true)
+                }
             } else if (exoPlayer.playbackState == Player.STATE_READY && !audioHealthTracker.audioPositionAdvancing) {
                 scheduleAudioInitTimeoutCheck()
             }
@@ -710,12 +836,8 @@ class EviPlaybackService : MediaSessionService() {
                 val song = MediaItemMapper.fromMediaItem(currentItem)
                 if (song != null) {
                     container.downloadStore.removeDownloadedSong(song.id)
-                    val quality = container.settingsStore.settings.value.audioQuality
-                    val streamingItem = MediaItemMapper.toMediaItem(
+                    val streamingItem = toMediaItemWithOfflineCheck(
                         song = song,
-                        quality = quality,
-                        localAudioFile = null,
-                        localThumbFile = null,
                         isAutoplay = MediaItemMapper.isAutoplay(currentItem)
                     )
                     container.emitToast("Offline copy unreadable — streaming from Evi...")
@@ -840,6 +962,13 @@ class EviPlaybackService : MediaSessionService() {
             if (currentPosition > 3000L) return true
             if (repeatMode == REPEAT_MODE_ALL) return true
             return super.hasPreviousMediaItem()
+        }
+
+        override fun play() {
+            if (playbackState == Player.STATE_IDLE && mediaItemCount > 0) {
+                prepare()
+            }
+            super.play()
         }
 
         override fun seekToNext() {

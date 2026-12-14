@@ -28,7 +28,9 @@ import okhttp3.OkHttpClient
 import wtf.evi.mobile.data.download.DownloadManager
 import wtf.evi.mobile.data.model.Artist
 import wtf.evi.mobile.data.model.EVI_USER_AGENT
+import wtf.evi.mobile.data.model.FriendActionResponse
 import wtf.evi.mobile.data.model.FriendItem
+import wtf.evi.mobile.data.model.FriendRequest
 import wtf.evi.mobile.data.model.HistoryEntry
 import wtf.evi.mobile.data.model.Playlist
 import wtf.evi.mobile.data.model.Song
@@ -36,6 +38,7 @@ import wtf.evi.mobile.data.model.User
 import wtf.evi.mobile.data.network.EviApiClient
 import wtf.evi.mobile.data.network.SessionCookieJar
 import wtf.evi.mobile.data.store.DownloadStore
+import wtf.evi.mobile.data.store.PlaybackStateStore
 import wtf.evi.mobile.data.store.SettingsStore
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -96,6 +99,7 @@ class AppContainer(context: Context) {
     val cookieJar = SessionCookieJar(context)
     val settingsStore = SettingsStore(context)
     val downloadStore = DownloadStore(context)
+    val playbackStateStore = PlaybackStateStore(context)
     val connectionPool = ConnectionPool(maxIdleConnections = 16, keepAliveDuration = 5, TimeUnit.MINUTES)
     private val streamingConnectionPool = ConnectionPool(maxIdleConnections = 12, keepAliveDuration = 5, TimeUnit.MINUTES)
 
@@ -200,6 +204,9 @@ class AppContainer(context: Context) {
     private val _friends = MutableStateFlow<List<FriendItem>>(emptyList())
     val friends: StateFlow<List<FriendItem>> = _friends.asStateFlow()
 
+    private val _friendRequests = MutableStateFlow<List<FriendRequest>>(emptyList())
+    val friendRequests: StateFlow<List<FriendRequest>> = _friendRequests.asStateFlow()
+
     private val _sleepTimerRemainingMs = MutableStateFlow<Long?>(null)
     val sleepTimerRemainingMs: StateFlow<Long?> = _sleepTimerRemainingMs.asStateFlow()
 
@@ -237,6 +244,7 @@ class AppContainer(context: Context) {
             _followedIds.value = emptySet()
             _history.value = emptyList()
             _friends.value = emptyList()
+            _friendRequests.value = emptyList()
         }
     }
 
@@ -252,7 +260,32 @@ class AppContainer(context: Context) {
         _followedIds.value = followedList.map { it.id }.toSet()
 
         _history.value = apiClient.getHistory()
-        _friends.value = apiClient.getFriends()
+        refreshFriends()
+    }
+
+    suspend fun refreshFriends() {
+        val data = apiClient.getFriendsData()
+        _friends.value = data.friends
+        _friendRequests.value = data.requests
+    }
+
+    suspend fun sendFriendAction(action: String, target: String): FriendActionResponse {
+        val resp = apiClient.friendAction(action, target)
+        if (resp.ok) {
+            refreshFriends()
+            val message = when (action) {
+                "request" -> if (resp.accepted) "Friend added" else "Friend request sent"
+                "accept" -> "Friend request accepted"
+                "decline" -> "Request declined"
+                "cancel" -> "Request cancelled"
+                "remove" -> "Friend removed"
+                else -> "Updated"
+            }
+            emitToast(message)
+        } else if (!resp.error.isNullOrBlank()) {
+            emitToast(resp.error)
+        }
+        return resp
     }
 
     fun toggleLike(song: Song): Boolean {
@@ -353,6 +386,7 @@ class AppContainer(context: Context) {
         _followedIds.value = emptySet()
         _history.value = emptyList()
         _friends.value = emptyList()
+        _friendRequests.value = emptyList()
         emitToast("Signed out")
     }
 }

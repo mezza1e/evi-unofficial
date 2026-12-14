@@ -24,10 +24,14 @@ import wtf.evi.mobile.data.model.Song
 import wtf.evi.mobile.data.network.ApiHttpException
 import wtf.evi.mobile.data.network.EviApiClient
 import wtf.evi.mobile.data.network.ImportProgress
+import wtf.evi.mobile.data.network.ImportProvider
 import wtf.evi.mobile.data.network.PlaylistImportMatcher
+import wtf.evi.mobile.data.network.PlaylistUrlHelper
 import wtf.evi.mobile.data.network.SessionCookieJar
+import wtf.evi.mobile.data.network.SoundCloudHtmlParser
 import wtf.evi.mobile.data.network.SpotifyEmbedParser
 import wtf.evi.mobile.data.network.SpotifyUrlHelper
+import wtf.evi.mobile.data.network.YouTubePlaylistParser
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicInteger
@@ -472,6 +476,220 @@ class PlaylistImportTest {
             assertEquals(401, thrown!!.code)
             assertEquals("Sign in to import playlists.", thrown.message)
             assertEquals(0, embedHit.get())
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun playlistUrlHelperNormalizesYouTubeAndSoundCloudLinks() {
+        assertEquals(ImportProvider.YOUTUBE, PlaylistUrlHelper.detectProvider("https://youtube.com/playlist?list=PLP2JfWD0AyZI"))
+        assertEquals("PLP2JfWD0AyZI", PlaylistUrlHelper.parseYouTubePlaylistId("https://youtube.com/playlist?list=PLP2JfWD0AyZI"))
+        assertEquals(
+            "https://www.youtube.com/playlist?list=PLP2JfWD0AyZI",
+            PlaylistUrlHelper.normalizeUrl("https://youtube.com/playlist?list=PLP2JfWD0AyZI")
+        )
+        assertEquals(
+            "https://www.youtube.com/playlist?list=PLP2JfWD0AyZI",
+            PlaylistUrlHelper.normalizeUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLP2JfWD0AyZI&index=3")
+        )
+        assertEquals(
+            "https://www.youtube.com/playlist?list=PL_ytm_99",
+            PlaylistUrlHelper.normalizeUrl("https://music.youtube.com/playlist?list=PL_ytm_99&si=stripMe")
+        )
+
+        assertEquals(ImportProvider.SOUNDCLOUD, PlaylistUrlHelper.detectProvider("https://on.soundcloud.com/abcXYZ"))
+        assertTrue(PlaylistUrlHelper.isShortLink("https://on.soundcloud.com/abcXYZ"))
+        assertEquals(
+            "https://soundcloud.com/artist-name/sets/night-drive",
+            PlaylistUrlHelper.normalizeUrl("https://m.soundcloud.com/artist-name/sets/night-drive?si=tracker&utm_source=mobile")
+        )
+    }
+
+    @Test
+    fun youTubePlaylistParserExtractsClassicAndLockupTracks() {
+        val html = """
+            <html><head></head><body>
+            <script>var ytInitialData = {
+              "metadata": {"playlistMetadataRenderer": {"title": "Late Night Drive"}},
+              "contents": {
+                "items": [
+                  {
+                    "playlistVideoRenderer": {
+                      "title": {"runs": [{"text": "The Weeknd - Blinding Lights (Official Audio)"}]},
+                      "shortBylineText": {"runs": [{"text": "TheWeekndVEVO"}]},
+                      "lengthSeconds": "200"
+                    }
+                  },
+                  {
+                    "lockupViewModel": {
+                      "lockupMetadataViewModel": {
+                        "title": {"content": "After Hours"},
+                        "metadata": {
+                          "contentMetadataViewModel": {
+                            "metadataRows": [
+                              {"metadataParts": [{"text": {"content": "The Weeknd - Topic"}}]}
+                            ]
+                          }
+                        }
+                      },
+                      "contentImage": {
+                        "thumbnailViewModel": {
+                          "overlays": [
+                            {"thumbnailBottomOverlayViewModel": {"badges": [{"thumbnailBadgeViewModel": {"text": "6:01"}}]}}
+                          ]
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            };</script>
+            </body></html>
+        """.trimIndent()
+
+        val parsed = YouTubePlaylistParser.parseHtml(html)
+        assertNotNull(parsed)
+        assertEquals("Late Night Drive", parsed!!.name)
+        assertEquals(2, parsed.tracks.size)
+        assertEquals("Blinding Lights", parsed.tracks[0].title)
+        assertEquals("The Weeknd", parsed.tracks[0].artist)
+        assertEquals(200.0, parsed.tracks[0].duration, 0.1)
+        assertEquals("After Hours", parsed.tracks[1].title)
+        assertEquals("The Weeknd", parsed.tracks[1].artist)
+        assertEquals(361.0, parsed.tracks[1].duration, 0.1)
+    }
+
+    @Test
+    fun soundCloudHtmlParserExtractsHydrationPlaylistAndStubTrackIds() {
+        val html = """
+            <html><body>
+            <script>window.__sc_hydration = [
+              {"hydratable":"apiClient","data":{"id":"sc_client_123"}},
+              {"hydratable":"playlist","data":{
+                "title":"Cloud Vibes",
+                "tracks":[
+                  {"id":111,"title":"Artist One - Neon Lights","duration":185000,"user":{"username":"uploader_one"}},
+                  {"id":987654}
+                ]
+              }}
+            ];</script>
+            </body></html>
+        """.trimIndent()
+
+        val page = SoundCloudHtmlParser.parsePage(html)
+        assertNotNull(page)
+        assertEquals("Cloud Vibes", page!!.playlistName)
+        assertEquals("sc_client_123", page.clientId)
+        assertEquals(1, page.tracks.size)
+        assertEquals("Neon Lights", page.tracks[0].title)
+        assertEquals("Artist One", page.tracks[0].artist)
+        assertEquals(listOf(987654L), page.unresolvedTrackIds)
+
+        val hydrated = SoundCloudHtmlParser.parseTracksApiJson(
+            """[{"id":987654,"title":"Midnight City","duration":243000,"user":{"username":"M83"}}]"""
+        )
+        assertEquals(1, hydrated.size)
+        assertEquals("Midnight City", hydrated[0].title)
+        assertEquals("M83", hydrated[0].artist)
+        assertEquals(243.0, hydrated[0].duration, 0.1)
+    }
+
+    @Test
+    fun importPlaylistFromUrlFallsBackToYouTubeHtmlEndToEnd() = runTest {
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/api/import") -> MockResponse()
+                        .setResponseCode(502)
+                        .setBody("""{"error":"Upstream failed"}""")
+                    path.startsWith("/playlist?list=PLP2JfWD0AyZI") -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            <html><body><script>var ytInitialData = {
+                              "metadata":{"playlistMetadataRenderer":{"title":"YT Mix"}},
+                              "contents":{"playlistVideoRenderer":{"title":{"runs":[{"text":"Jamie Miller - Babydoll [Official Video]"}]},"shortBylineText":{"runs":[{"text":"Jamie Miller"}]},"lengthSeconds":"179"}}
+                            };</script></body></html>
+                            """.trimIndent()
+                        )
+                    path.startsWith("/api/search") -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """{"results":[{"id":"yt_match_1","title":"Babydoll","artist":"Jamie Miller","duration":179,"url":"/api/stream/yt_match_1"}]}"""
+                        )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val client = newApiClient(baseUrl)
+            val result = client.importPlaylistFromUrl(
+                rawUrl = "https://youtube.com/playlist?list=PLP2JfWD0AyZI",
+                youtubePlaylistBaseUrl = baseUrl,
+                retryPassDelayMs = 1L,
+                serverBackoffMs = listOf(1L),
+                rateLimitDefaultWaitMs = 1L,
+                maxJitterMs = 0L
+            )
+            assertEquals("YT Mix", result.playlistName)
+            assertEquals(listOf("yt_match_1"), result.matchedSongs.map { it.id })
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun importPlaylistFromUrlFallsBackToSoundCloudHydrationAndApiV2EndToEnd() = runTest {
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/api/import") -> MockResponse()
+                        .setResponseCode(502)
+                        .setBody("""{"error":"SoundCloud unsupported on upstream"}""")
+                    path == "/dj-evi/sets/evening" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            <html><body><script>window.__sc_hydration = [
+                              {"hydratable":"apiClient","data":{"id":"cid_test"}},
+                              {"hydratable":"playlist","data":{"title":"Evening SC Set","tracks":[{"id":555001}]}}
+                            ];</script></body></html>
+                            """.trimIndent()
+                        )
+                    path.startsWith("/tracks?ids=555001&client_id=cid_test") -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""[{"id":555001,"title":"Blinding Lights","duration":200000,"user":{"username":"The Weeknd"}}]""")
+                    path.startsWith("/api/search") -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """{"results":[{"id":"sc_match_1","title":"Blinding Lights","artist":"The Weeknd","duration":200,"url":"/api/stream/sc_match_1"}]}"""
+                        )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val client = newApiClient(baseUrl)
+            val result = client.importPlaylistFromUrl(
+                rawUrl = "https://soundcloud.com/dj-evi/sets/evening",
+                soundCloudApiBaseUrl = baseUrl,
+                soundCloudWebBaseUrl = baseUrl,
+                retryPassDelayMs = 1L,
+                serverBackoffMs = listOf(1L),
+                rateLimitDefaultWaitMs = 1L,
+                maxJitterMs = 0L
+            )
+            assertEquals("Evening SC Set", result.playlistName)
+            assertEquals(listOf("sc_match_1"), result.matchedSongs.map { it.id })
         } finally {
             server.shutdown()
         }

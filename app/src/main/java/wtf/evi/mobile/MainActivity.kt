@@ -23,9 +23,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -69,9 +70,10 @@ import wtf.evi.mobile.ui.components.RemoveFromPlaylistSheet
 import wtf.evi.mobile.ui.components.SongOptionsSheet
 import wtf.evi.mobile.ui.screens.AlbumDetailScreen
 import wtf.evi.mobile.ui.screens.ArtistDetailScreen
-import wtf.evi.mobile.ui.screens.ExploreScreen
+import wtf.evi.mobile.ui.screens.FriendsScreen
 import wtf.evi.mobile.ui.screens.HomeScreen
 import wtf.evi.mobile.ui.screens.LibraryScreen
+import wtf.evi.mobile.ui.screens.ProfileScreen
 import wtf.evi.mobile.ui.screens.SearchScreen
 import wtf.evi.mobile.ui.screens.SettingsScreen
 import wtf.evi.mobile.ui.screens.SongCollectionDetailScreen
@@ -84,6 +86,7 @@ sealed interface DetailRoute {
     data class PlaylistRoute(val playlistId: String) : DetailRoute
     data class MixRoute(val mix: Mix) : DetailRoute
     data class WeeklyRoute(val weekly: WeeklyPlaylist) : DetailRoute
+    data class UserProfileRoute(val codeOrId: String, val nameHint: String = "") : DetailRoute
     data object LikedSongsRoute : DetailRoute
     data object DownloadedSongsRoute : DetailRoute
     data object SettingsRoute : DetailRoute
@@ -169,6 +172,7 @@ private fun EviRootApp(
     val followedIds by container.followedIds.collectAsState()
     val history by container.history.collectAsState()
     val friends by container.friends.collectAsState()
+    val friendRequests by container.friendRequests.collectAsState()
     val sleepTimerRemainingMs by container.sleepTimerRemainingMs.collectAsState()
     val downloadedSongs by container.downloadStore.downloadedSongs.collectAsState()
     val downloadedSongIds by container.downloadStore.downloadedSongIds.collectAsState()
@@ -217,6 +221,7 @@ private fun EviRootApp(
             when (parts[0]) {
                 "artist" -> backStack.add(DetailRoute.ArtistRoute(parts[1]))
                 "album" -> backStack.add(DetailRoute.AlbumRoute(parts[1]))
+                "u", "user", "profile" -> backStack.add(DetailRoute.UserProfileRoute(parts[1]))
                 "song" -> {
                     selectedTab = 1
                     vm.onSearchQueryChange(parts[1])
@@ -276,8 +281,9 @@ private fun EviRootApp(
                         val navItems = listOf(
                             Triple("Home", Icons.Rounded.Home, 0),
                             Triple("Search", Icons.Rounded.Search, 1),
-                            Triple("Charts", Icons.Rounded.Explore, 2),
-                            Triple("Library", Icons.Rounded.LibraryMusic, 3)
+                            Triple("Friends", Icons.Rounded.Group, 2),
+                            Triple("Library", Icons.Rounded.LibraryMusic, 3),
+                            Triple("Profile", Icons.Rounded.Person, 4)
                         )
                         navItems.forEach { (label, icon, idx) ->
                             val isSelected = selectedTab == idx && backStack.isEmpty()
@@ -288,7 +294,7 @@ private fun EviRootApp(
                                     backStack.clear()
                                 },
                                 icon = { Icon(icon, contentDescription = label) },
-                                label = { Text(label) },
+                                label = { Text(label, maxLines = 1, softWrap = false) },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = colors.accent,
                                     selectedTextColor = colors.accent,
@@ -443,8 +449,8 @@ private fun EviRootApp(
                                 }
                             }
                             SongCollectionDetailScreen(
-                                title = activeDetail.mix.title.ifBlank { "Daily Mix ${activeDetail.mix.index + 1}" },
-                                subtitle = activeDetail.mix.subtitle,
+                                title = activeDetail.mix.resolvedTitle(),
+                                subtitle = activeDetail.mix.resolvedSubtitle(),
                                 coverUrl = activeDetail.mix.resolvedCoverUrl().takeIf { it.isNotBlank() },
                                 songs = mixSongs,
                                 loading = loadingMix,
@@ -467,8 +473,8 @@ private fun EviRootApp(
                         }
                         is DetailRoute.WeeklyRoute -> {
                             SongCollectionDetailScreen(
-                                title = activeDetail.weekly.title.ifBlank { "Weekly Mix" },
-                                subtitle = activeDetail.weekly.subtitle,
+                                title = activeDetail.weekly.resolvedTitle(),
+                                subtitle = activeDetail.weekly.resolvedSubtitle(),
                                 coverUrl = activeDetail.weekly.songs.firstOrNull()?.resolvedCoverUrl(512),
                                 songs = activeDetail.weekly.songs,
                                 likedIds = likedIds,
@@ -486,6 +492,38 @@ private fun EviRootApp(
                                 onRemoveDownloads = {
                                     container.downloadManager.deleteDownloads(activeDetail.weekly.songs)
                                 }
+                            )
+                        }
+                        is DetailRoute.UserProfileRoute -> {
+                            ProfileScreen(
+                                isOwnTab = false,
+                                codeOrId = activeDetail.codeOrId,
+                                nameHint = activeDetail.nameHint,
+                                currentUser = user,
+                                likedIds = likedIds,
+                                downloadedIds = downloadedSongIds,
+                                playbackState = playbackState,
+                                bottomPadding = contentBottomPadding,
+                                onBack = { backStack.removeAt(backStack.lastIndex) },
+                                onOpenSignIn = { showAuthSheet = true },
+                                onOpenSettings = { backStack.add(DetailRoute.SettingsRoute) },
+                                onLoadProfile = vm::loadProfile,
+                                onFriendAction = { action, target -> container.sendFriendAction(action, target) },
+                                onPlaySongs = ::playWithAuthCheck,
+                                onToggleLike = { container.toggleLike(it) },
+                                onMoreSong = { songForOptions = it },
+                                onOpenArtist = { art -> backStack.add(DetailRoute.ArtistRoute(art.id, art.name)) },
+                                onOpenPublicPlaylist = { pl ->
+                                    if (playlists.any { it.id == pl.id }) {
+                                        backStack.add(DetailRoute.PlaylistRoute(pl.id))
+                                    } else {
+                                        container.emitToast("${pl.name} (${pl.count} songs)")
+                                    }
+                                },
+                                onOpenProfile = { targetCode, hint ->
+                                    backStack.add(DetailRoute.UserProfileRoute(targetCode, hint))
+                                },
+                                onCopyToast = container::emitToast
                             )
                         }
                         is DetailRoute.SettingsRoute -> {
@@ -514,6 +552,9 @@ private fun EviRootApp(
                             homeState = homeState,
                             user = user,
                             history = history,
+                            likes = likes,
+                            playlists = playlists,
+                            follows = follows,
                             likedIds = likedIds,
                             playbackState = playbackState,
                             bottomPadding = contentBottomPadding,
@@ -524,8 +565,11 @@ private fun EviRootApp(
                             onToggleLike = { container.toggleLike(it) },
                             onMoreSong = { songForOptions = it },
                             onOpenAlbum = { alb -> backStack.add(DetailRoute.AlbumRoute(alb.id, alb)) },
+                            onOpenArtist = { art -> backStack.add(DetailRoute.ArtistRoute(art.id, art.name)) },
                             onOpenMix = { mix -> backStack.add(DetailRoute.MixRoute(mix)) },
                             onOpenWeekly = { wk -> backStack.add(DetailRoute.WeeklyRoute(wk)) },
+                            onOpenPlaylist = { pl -> backStack.add(DetailRoute.PlaylistRoute(pl.id)) },
+                            onOpenLikes = { backStack.add(DetailRoute.LikedSongsRoute) },
                             downloadedIds = downloadedSongIds
                         )
                         1 -> SearchScreen(
@@ -544,17 +588,22 @@ private fun EviRootApp(
                             onOpenArtist = { art -> backStack.add(DetailRoute.ArtistRoute(art.id, art.name)) },
                             downloadedIds = downloadedSongIds
                         )
-                        2 -> ExploreScreen(
-                            trendingSongs = homeState.trendingSongs,
-                            newReleases = homeState.newReleases,
-                            likedIds = likedIds,
-                            playbackState = playbackState,
+                        2 -> FriendsScreen(
+                            user = user,
+                            friends = friends,
+                            friendRequests = friendRequests,
                             bottomPadding = contentBottomPadding,
+                            onOpenSignIn = { showAuthSheet = true },
+                            onRefresh = {
+                                scope.launch { container.refreshFriends() }
+                            },
+                            onLoadSuggestions = vm::loadFriendSuggestions,
+                            onFriendAction = { action, target -> container.sendFriendAction(action, target) },
                             onPlaySongs = ::playWithAuthCheck,
-                            onToggleLike = { container.toggleLike(it) },
-                            onMoreSong = { songForOptions = it },
-                            onOpenAlbum = { alb -> backStack.add(DetailRoute.AlbumRoute(alb.id, alb)) },
-                            downloadedIds = downloadedSongIds
+                            onOpenProfile = { codeOrId, hint ->
+                                backStack.add(DetailRoute.UserProfileRoute(codeOrId, hint))
+                            },
+                            onCopyToast = container::emitToast
                         )
                         3 -> LibraryScreen(
                             user = user,
@@ -580,6 +629,36 @@ private fun EviRootApp(
                             downloadedSongs = downloadedSongs,
                             downloadedIds = downloadedSongIds,
                             onOpenDownloads = { backStack.add(DetailRoute.DownloadedSongsRoute) }
+                        )
+                        4 -> ProfileScreen(
+                            isOwnTab = true,
+                            codeOrId = user?.code.orEmpty(),
+                            nameHint = user?.label.orEmpty(),
+                            currentUser = user,
+                            likedIds = likedIds,
+                            downloadedIds = downloadedSongIds,
+                            playbackState = playbackState,
+                            bottomPadding = contentBottomPadding,
+                            onOpenSignIn = { showAuthSheet = true },
+                            onOpenSettings = { backStack.add(DetailRoute.SettingsRoute) },
+                            onLoadOwnProfile = vm::loadOwnProfile,
+                            onLoadProfile = vm::loadProfile,
+                            onFriendAction = { action, target -> container.sendFriendAction(action, target) },
+                            onPlaySongs = ::playWithAuthCheck,
+                            onToggleLike = { container.toggleLike(it) },
+                            onMoreSong = { songForOptions = it },
+                            onOpenArtist = { art -> backStack.add(DetailRoute.ArtistRoute(art.id, art.name)) },
+                            onOpenPublicPlaylist = { pl ->
+                                if (playlists.any { it.id == pl.id }) {
+                                    backStack.add(DetailRoute.PlaylistRoute(pl.id))
+                                } else {
+                                    container.emitToast("${pl.name} (${pl.count} songs)")
+                                }
+                            },
+                            onOpenProfile = { codeOrId, hint ->
+                                backStack.add(DetailRoute.UserProfileRoute(codeOrId, hint))
+                            },
+                            onCopyToast = container::emitToast
                         )
                     }
                 }

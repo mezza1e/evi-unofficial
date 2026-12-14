@@ -92,11 +92,38 @@ import wtf.evi.mobile.ui.components.EviSwirlLogo
 import wtf.evi.mobile.ui.components.SongRow
 import wtf.evi.mobile.ui.theme.LocalEviColors
 
+private sealed interface JumpBackItem {
+    val label: String
+    val coverUrl: String?
+
+    data class LikedSongs(val count: Int, override val coverUrl: String?) : JumpBackItem {
+        override val label: String = "Liked Songs"
+    }
+
+    data class PlaylistEntry(val playlist: Playlist) : JumpBackItem {
+        override val label: String = playlist.name
+        override val coverUrl: String? = playlist.resolvedCoverUrl()
+    }
+
+    data class MixEntry(val mix: Mix) : JumpBackItem {
+        override val label: String = mix.resolvedTitle()
+        override val coverUrl: String? = mix.resolvedCoverUrl()
+    }
+
+    data class SongEntry(val song: Song) : JumpBackItem {
+        override val label: String = song.title
+        override val coverUrl: String? = song.resolvedCoverUrl(128)
+    }
+}
+
 @Composable
 fun HomeScreen(
     homeState: HomeUiState,
     user: User?,
     history: List<HistoryEntry>,
+    likes: List<Song> = emptyList(),
+    playlists: List<Playlist> = emptyList(),
+    follows: List<Artist> = emptyList(),
     likedIds: Set<String>,
     playbackState: PlaybackUiState,
     bottomPadding: androidx.compose.ui.unit.Dp,
@@ -107,17 +134,50 @@ fun HomeScreen(
     onToggleLike: (Song) -> Unit,
     onMoreSong: (Song) -> Unit,
     onOpenAlbum: (Album) -> Unit,
+    onOpenArtist: (Artist) -> Unit = {},
     onOpenMix: (Mix) -> Unit,
     onOpenWeekly: (WeeklyPlaylist) -> Unit,
+    onOpenPlaylist: (Playlist) -> Unit = {},
+    onOpenLikes: () -> Unit = {},
     downloadedIds: Set<String> = emptySet()
 ) {
     val colors = LocalEviColors.current
+    var selectedChip by remember { mutableIntStateOf(0) } // 0=All, 1=Music, 2=Mixes, 3=Radio
     val greeting = when (EviApiClient.currentDaypart()) {
         "morning" -> "Good morning"
         "afternoon" -> "Good afternoon"
         "evening" -> "Good evening"
         else -> "Good night"
     }
+
+    val recentSongs = remember(history) {
+        history.map { it.song }
+            .filter { it.id.isNotBlank() }
+            .distinctBy { it.id }
+    }
+
+    val jumpBackItems = remember(likes, playlists, recentSongs, homeState.mixes) {
+        buildList {
+            if (likes.isNotEmpty()) {
+                add(JumpBackItem.LikedSongs(likes.size, likes.firstOrNull()?.resolvedCoverUrl(128)))
+            }
+            playlists.take(2).forEach { pl ->
+                add(JumpBackItem.PlaylistEntry(pl))
+            }
+            recentSongs.take(6).forEach { song ->
+                if (size < 8) add(JumpBackItem.SongEntry(song))
+            }
+            if (size < 6) {
+                homeState.mixes.take(4).forEach { mix ->
+                    if (size < 8) add(JumpBackItem.MixEntry(mix))
+                }
+            }
+        }.take(8)
+    }
+
+    val showMusic = selectedChip == 0 || selectedChip == 1
+    val showMixes = selectedChip == 0 || selectedChip == 2
+    val showRadio = selectedChip == 0 || selectedChip == 3
 
     LazyColumn(
         modifier = Modifier
@@ -162,6 +222,27 @@ fun HomeScreen(
                         contentDescription = "Settings",
                         tint = colors.textPrimary
                     )
+                }
+            }
+        }
+
+        item {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf("All", "Music", "Mixes", "Radio").forEachIndexed { idx, label ->
+                    item {
+                        FilterChip(
+                            selected = selectedChip == idx,
+                            onClick = { selectedChip = idx },
+                            label = { Text(label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = colors.accent.copy(alpha = 0.22f),
+                                selectedLabelColor = colors.accent
+                            )
+                        )
+                    }
                 }
             }
         }
@@ -232,22 +313,20 @@ fun HomeScreen(
             }
         }
 
-        // Jump Back In (from history)
-        if (history.isNotEmpty()) {
+        // Jump Back In (2-col quick grid)
+        if (showMusic && jumpBackItems.isNotEmpty()) {
             item {
                 SectionHeader("Jump back in")
-                val recents = history.take(6)
                 Column(
                     modifier = Modifier.padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    recents.chunked(2).forEach { pair ->
+                    jumpBackItems.chunked(2).forEach { pair ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            pair.forEach { entry ->
-                                val s = entry.song
+                            pair.forEach { jump ->
                                 Row(
                                     modifier = Modifier
                                         .weight(1f)
@@ -255,19 +334,46 @@ fun HomeScreen(
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(colors.surfaceElevated)
                                         .clickable {
-                                            val all = recents.map { it.song }
-                                            onPlaySongs(all, all.indexOf(s).coerceAtLeast(0), false)
+                                            when (jump) {
+                                                is JumpBackItem.LikedSongs -> onOpenLikes()
+                                                is JumpBackItem.PlaylistEntry -> onOpenPlaylist(jump.playlist)
+                                                is JumpBackItem.MixEntry -> onOpenMix(jump.mix)
+                                                is JumpBackItem.SongEntry -> {
+                                                    val idx = recentSongs.indexOfFirst { it.id == jump.song.id }.coerceAtLeast(0)
+                                                    onPlaySongs(recentSongs, idx, false)
+                                                }
+                                            }
                                         },
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    ArtworkImage(
-                                        url = s.resolvedCoverUrl(128),
-                                        contentDescription = s.title,
-                                        modifier = Modifier.size(56.dp),
-                                        shape = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp)
-                                    )
+                                    if (jump is JumpBackItem.LikedSongs && jump.coverUrl.isNullOrBlank()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(56.dp)
+                                                .background(
+                                                    Brush.linearGradient(
+                                                        listOf(colors.accent, colors.accent.copy(alpha = 0.45f))
+                                                    )
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Favorite,
+                                                contentDescription = null,
+                                                tint = colors.onAccent,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+                                    } else {
+                                        ArtworkImage(
+                                            url = jump.coverUrl,
+                                            contentDescription = jump.label,
+                                            modifier = Modifier.size(56.dp),
+                                            shape = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp)
+                                        )
+                                    }
                                     Text(
-                                        text = s.title,
+                                        text = jump.label,
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                         color = colors.textPrimary,
                                         maxLines = 2,
@@ -283,8 +389,28 @@ fun HomeScreen(
             }
         }
 
-        // Made For You (Mixes + Weekly)
-        if (homeState.mixes.isNotEmpty() || homeState.discoverWeekly != null || homeState.releaseRadar != null) {
+        // Recently Played (horizontal rail)
+        if (showMusic && recentSongs.isNotEmpty()) {
+            item {
+                SectionHeader("Recently played")
+                val shelf = recentSongs.take(20)
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    itemsIndexed(shelf, key = { _, s -> "rp_${s.id}" }) { idx, song ->
+                        SongShelfCard(
+                            song = song,
+                            isCurrent = playbackState.currentSong?.id == song.id,
+                            onClick = { onPlaySongs(shelf, idx, false) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Made For You (Discover Weekly + Release Radar + Daily Mixes if weekly is absent)
+        if (showMixes && (homeState.discoverWeekly != null || homeState.releaseRadar != null || homeState.mixes.isNotEmpty() || likes.isNotEmpty())) {
             item {
                 SectionHeader("Made for you")
                 LazyRow(
@@ -294,8 +420,8 @@ fun HomeScreen(
                     homeState.discoverWeekly?.let { wk ->
                         item {
                             MixCard(
-                                title = wk.title.ifBlank { "Discover Weekly" },
-                                subtitle = wk.subtitle.ifBlank { "Songs you haven't heard" },
+                                title = wk.resolvedTitle(),
+                                subtitle = wk.resolvedSubtitle(),
                                 imageUrl = wk.songs.firstOrNull()?.resolvedCoverUrl(256),
                                 onClick = { onOpenWeekly(wk) }
                             )
@@ -304,17 +430,49 @@ fun HomeScreen(
                     homeState.releaseRadar?.let { wk ->
                         item {
                             MixCard(
-                                title = wk.title.ifBlank { "Release Radar" },
-                                subtitle = wk.subtitle.ifBlank { "New from artists you follow" },
+                                title = wk.resolvedTitle(),
+                                subtitle = wk.resolvedSubtitle(),
                                 imageUrl = wk.songs.firstOrNull()?.resolvedCoverUrl(256),
                                 onClick = { onOpenWeekly(wk) }
                             )
                         }
                     }
-                    items(homeState.mixes, key = { "mix_${it.index}" }) { mix ->
+                    if (likes.isNotEmpty()) {
+                        item {
+                            MixCard(
+                                title = "Liked Songs Mix",
+                                subtitle = "Shuffle your ${likes.size} liked tracks",
+                                imageUrl = likes.firstOrNull()?.resolvedCoverUrl(256),
+                                onClick = { onPlaySongs(likes, 0, true) }
+                            )
+                        }
+                    }
+                    if (homeState.discoverWeekly == null && homeState.releaseRadar == null) {
+                        items(homeState.mixes.take(4), key = { "mfy_mix_${it.index}" }) { mix ->
+                            MixCard(
+                                title = mix.resolvedTitle(),
+                                subtitle = mix.resolvedSubtitle(),
+                                imageUrl = mix.resolvedCoverUrl(),
+                                onClick = { onOpenMix(mix) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Daily Mixes
+        if (showMixes && homeState.mixes.isNotEmpty()) {
+            item {
+                SectionHeader("Daily mixes")
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(homeState.mixes, key = { "dmix_${it.index}" }) { mix ->
                         MixCard(
-                            title = mix.title.ifBlank { "Daily Mix ${mix.index + 1}" },
-                            subtitle = mix.subtitle.ifBlank { mix.artistName },
+                            title = mix.resolvedTitle(),
+                            subtitle = mix.resolvedSubtitle(),
                             imageUrl = mix.resolvedCoverUrl(),
                             onClick = { onOpenMix(mix) }
                         )
@@ -323,8 +481,82 @@ fun HomeScreen(
             }
         }
 
+        // Because You Listened shelves
+        if (showMusic && homeState.becauseYouListened.isNotEmpty()) {
+            homeState.becauseYouListened.forEach { shelf ->
+                if (shelf.songs.isNotEmpty()) {
+                    item(key = "byl_${shelf.seed.id}") {
+                        SectionHeader("Because you listened to ${shelf.seed.title}")
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            itemsIndexed(shelf.songs, key = { _, s -> "byl_${shelf.seed.id}_${s.id}" }) { idx, song ->
+                                SongShelfCard(
+                                    song = song,
+                                    isCurrent = playbackState.currentSong?.id == song.id,
+                                    onClick = { onPlaySongs(shelf.songs, idx, false) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Recommended For You
+        if (showMusic && homeState.recommendations.isNotEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 22.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Recommended for you",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.textPrimary
+                    )
+                    TextButton(onClick = { onPlaySongs(homeState.recommendations, 0, false) }) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Play all", color = colors.accent)
+                    }
+                }
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    itemsIndexed(homeState.recommendations.take(18), key = { _, s -> "rec_${s.id}" }) { idx, song ->
+                        SongShelfCard(
+                            song = song,
+                            isCurrent = playbackState.currentSong?.id == song.id,
+                            onClick = { onPlaySongs(homeState.recommendations, idx, false) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Your Artists
+        if (showMusic && follows.isNotEmpty()) {
+            item {
+                SectionHeader("Your artists")
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(follows.take(16), key = { "art_${it.id}" }) { artist ->
+                        ArtistCircleCard(artist = artist, onClick = { onOpenArtist(artist) })
+                    }
+                }
+            }
+        }
+
         // Trending Songs
-        if (homeState.trendingSongs.isNotEmpty()) {
+        if (showRadio && homeState.trendingSongs.isNotEmpty()) {
             item {
                 Row(
                     modifier = Modifier
@@ -356,7 +588,7 @@ fun HomeScreen(
         }
 
         // Trending Albums
-        if (homeState.trendingAlbums.isNotEmpty()) {
+        if (showMusic && homeState.trendingAlbums.isNotEmpty()) {
             item {
                 SectionHeader("Albums everyone's playing")
                 LazyRow(
@@ -371,7 +603,7 @@ fun HomeScreen(
         }
 
         // New Releases
-        if (homeState.newReleases.isNotEmpty()) {
+        if (showMusic && homeState.newReleases.isNotEmpty()) {
             item {
                 SectionHeader("New releases")
                 LazyRow(
@@ -384,25 +616,46 @@ fun HomeScreen(
                 }
             }
         }
+    }
+}
 
-        // Recommendations
-        if (homeState.recommendations.isNotEmpty()) {
-            item {
-                SectionHeader("Picked for you")
-            }
-            itemsIndexed(homeState.recommendations.take(10), key = { _, s -> "rec_${s.id}" }) { idx, song ->
-                SongRow(
-                    song = song,
-                    isCurrent = playbackState.currentSong?.id == song.id,
-                    isPlaying = playbackState.isPlaying,
-                    isLiked = likedIds.contains(song.id),
-                    isDownloaded = downloadedIds.contains(song.id),
-                    onClick = { onPlaySongs(homeState.recommendations, idx, false) },
-                    onToggleLike = { onToggleLike(song) },
-                    onMoreClick = { onMoreSong(song) }
-                )
-            }
-        }
+@Composable
+private fun SongShelfCard(
+    song: Song,
+    isCurrent: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = LocalEviColors.current
+    Column(
+        modifier = Modifier
+            .width(142.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(4.dp)
+    ) {
+        ArtworkImage(
+            url = song.resolvedCoverUrl(256),
+            contentDescription = song.title,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f),
+            shape = RoundedCornerShape(10.dp)
+        )
+        Spacer(modifier = Modifier.height(7.dp))
+        Text(
+            text = song.title,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = if (isCurrent) colors.accent else colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = song.artist,
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -1140,19 +1393,20 @@ fun LibraryScreen(
                             }
                         }
                     } else {
-                        items(friends, key = { "fr_${it.id}" }) { friend ->
+                        items(friends, key = { "fr_${it.resolvedId}" }) { friend ->
+                            val friendSong = friend.resolvedSong
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable(enabled = friend.song != null) {
-                                        friend.song?.let { onPlaySongs(listOf(it), 0, false) }
+                                    .clickable(enabled = friendSong != null) {
+                                        friendSong?.let { onPlaySongs(listOf(it), 0, false) }
                                     }
                                     .padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 ArtworkImage(
-                                    url = friend.song?.resolvedCoverUrl(128) ?: friend.resolvedAvatarUrl(),
-                                    contentDescription = friend.displayName,
+                                    url = friendSong?.resolvedCoverUrl(128) ?: friend.resolvedAvatarUrl(),
+                                    contentDescription = friend.resolvedDisplayName,
                                     modifier = Modifier.size(48.dp),
                                     shape = RoundedCornerShape(8.dp),
                                     fallbackIcon = Icons.Rounded.Person
@@ -1160,14 +1414,18 @@ fun LibraryScreen(
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = friend.displayName.ifBlank { friend.username },
+                                        text = friend.resolvedDisplayName,
                                         style = MaterialTheme.typography.titleMedium,
                                         color = colors.textPrimary
                                     )
                                     Text(
-                                        text = friend.song?.let { "${it.title} • ${it.artist}" } ?: "Not listening",
+                                        text = when {
+                                            friend.isOffline -> "Offline"
+                                            friendSong != null -> "${friendSong.title} • ${friendSong.artist}"
+                                            else -> friend.resolvedStatus.replaceFirstChar { it.uppercase() }
+                                        },
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = if (friend.playing) colors.accent else colors.textSecondary,
+                                        color = if (friend.isListeningNow) colors.accent else colors.textSecondary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -1226,7 +1484,7 @@ fun LibraryScreen(
             text = {
                 Column {
                     Text(
-                        "Paste a public Spotify playlist, album, or track link (or Apple Music, Deezer, YouTube link).",
+                        "Paste a Spotify, YouTube, YouTube Music, SoundCloud, Apple Music, or Deezer playlist, album, or track link.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textSecondary
                     )
@@ -1238,7 +1496,7 @@ fun LibraryScreen(
                             importedPlaylist = null
                         },
                         enabled = !importing,
-                        placeholder = { Text("https://open.spotify.com/playlist/...") },
+                        placeholder = { Text("https://youtube.com/playlist?list=... or Spotify / SoundCloud") },
                         singleLine = true
                     )
                     if (importing) {

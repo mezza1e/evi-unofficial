@@ -20,10 +20,14 @@ import wtf.evi.mobile.data.model.AlbumDetailResponse
 import wtf.evi.mobile.data.model.Artist
 import wtf.evi.mobile.data.model.ArtistArtResponse
 import wtf.evi.mobile.data.model.ArtistDetailResponse
+import wtf.evi.mobile.data.model.BecauseYouListenedShelf
+import wtf.evi.mobile.data.model.FriendSuggestion
 import wtf.evi.mobile.data.model.LyricsResponse
 import wtf.evi.mobile.data.model.Mix
 import wtf.evi.mobile.data.model.Playlist
+import wtf.evi.mobile.data.model.ProfileResponse
 import wtf.evi.mobile.data.model.Song
+import wtf.evi.mobile.data.model.User
 import wtf.evi.mobile.data.model.WeeklyPlaylist
 import wtf.evi.mobile.data.network.ImportProgress
 import java.io.File
@@ -36,7 +40,8 @@ data class CachedHomePayload(
     val mixes: List<Mix> = emptyList(),
     val discoverWeekly: WeeklyPlaylist? = null,
     val releaseRadar: WeeklyPlaylist? = null,
-    val recommendations: List<Song> = emptyList()
+    val recommendations: List<Song> = emptyList(),
+    val becauseYouListened: List<BecauseYouListenedShelf> = emptyList()
 )
 
 data class PlaylistImportOutcome(
@@ -53,6 +58,7 @@ data class HomeUiState(
     val discoverWeekly: WeeklyPlaylist? = null,
     val releaseRadar: WeeklyPlaylist? = null,
     val recommendations: List<Song> = emptyList(),
+    val becauseYouListened: List<BecauseYouListenedShelf> = emptyList(),
     val error: String? = null
 )
 
@@ -90,6 +96,7 @@ class EviViewModel(val container: AppContainer) : ViewModel() {
                         discoverWeekly = payload.discoverWeekly,
                         releaseRadar = payload.releaseRadar,
                         recommendations = payload.recommendations,
+                        becauseYouListened = payload.becauseYouListened,
                         error = null
                     )
                 } else null
@@ -136,7 +143,8 @@ class EviViewModel(val container: AppContainer) : ViewModel() {
                     mixes = state.mixes,
                     discoverWeekly = state.discoverWeekly,
                     releaseRadar = state.releaseRadar,
-                    recommendations = state.recommendations
+                    recommendations = state.recommendations,
+                    becauseYouListened = state.becauseYouListened
                 )
                 val text = json.encodeToString(CachedHomePayload.serializer(), payload)
                 homeCacheFile.writeText(text)
@@ -164,26 +172,30 @@ class EviViewModel(val container: AppContainer) : ViewModel() {
             var discover: WeeklyPlaylist? = null
             var radar: WeeklyPlaylist? = null
             var recs = emptyList<Song>()
+            var becauseYouListened = emptyList<BecauseYouListenedShelf>()
 
             if (signedIn) {
-                val mixesJob = async { container.apiClient.getMixes() }
-                val discoverJob = async { container.apiClient.getWeekly("discover") }
-                val radarJob = async { container.apiClient.getWeekly("radar") }
-                val recJob = async { container.apiClient.getRecommendations() }
+                val mixesJob = async { runCatching { container.apiClient.getMixes() }.getOrDefault(emptyList()) }
+                val discoverJob = async { runCatching { container.apiClient.getWeekly("discover") }.getOrNull() }
+                val radarJob = async { runCatching { container.apiClient.getWeekly("radar") }.getOrNull() }
+                val recJob = async { runCatching { container.apiClient.getRecommendations() }.getOrDefault(emptyList()) }
+                val flowJob = async { buildBecauseYouListenedShelves() }
                 mixes = mixesJob.await()
                 discover = discoverJob.await()
                 radar = radarJob.await()
                 recs = recJob.await()
+                becauseYouListened = flowJob.await()
             }
 
             val cur = _homeState.value
             val finalTrendingSongs = trending?.songs.takeIf { !it.isNullOrEmpty() } ?: cur.trendingSongs
             val finalTrendingAlbums = trending?.albums.takeIf { !it.isNullOrEmpty() } ?: cur.trendingAlbums
             val finalNewReleases = releases.takeIf { it.isNotEmpty() } ?: cur.newReleases
-            val finalMixes = mixes.takeIf { it.isNotEmpty() } ?: cur.mixes
-            val finalDiscover = discover ?: cur.discoverWeekly
-            val finalRadar = radar ?: cur.releaseRadar
-            val finalRecs = recs.takeIf { it.isNotEmpty() } ?: cur.recommendations
+            val finalMixes = if (signedIn) (mixes.takeIf { it.isNotEmpty() } ?: cur.mixes) else emptyList()
+            val finalDiscover = if (signedIn) (discover ?: cur.discoverWeekly) else null
+            val finalRadar = if (signedIn) (radar ?: cur.releaseRadar) else null
+            val finalRecs = if (signedIn) (recs.takeIf { it.isNotEmpty() } ?: cur.recommendations) else emptyList()
+            val finalBecause = if (signedIn) (becauseYouListened.takeIf { it.isNotEmpty() } ?: cur.becauseYouListened) else emptyList()
 
             val newState = HomeUiState(
                 loading = false,
@@ -194,6 +206,7 @@ class EviViewModel(val container: AppContainer) : ViewModel() {
                 discoverWeekly = finalDiscover,
                 releaseRadar = finalRadar,
                 recommendations = finalRecs,
+                becauseYouListened = finalBecause,
                 error = if (finalTrendingSongs.isEmpty() && finalNewReleases.isEmpty()) "Couldn't load Evi catalog" else null
             )
             _homeState.value = newState
@@ -302,6 +315,84 @@ class EviViewModel(val container: AppContainer) : ViewModel() {
 
     suspend fun loadMixSongs(index: Int): List<Song> =
         container.apiClient.getMixSongs(index)
+
+    private suspend fun buildBecauseYouListenedShelves(): List<BecauseYouListenedShelf> {
+        val recentSongs = container.history.value.map { it.song }
+        val likedSongs = container.likes.value
+        val candidatePool = (recentSongs.take(16) + likedSongs.take(16))
+            .filter { it.id.isNotBlank() && it.title.isNotBlank() }
+            .distinctBy { it.id }
+        if (candidatePool.isEmpty()) return emptyList()
+
+        val knownIds = (likedSongs.map { it.id } + recentSongs.map { it.id }).toSet()
+        val chosenSeeds = mutableListOf<Song>()
+        val usedArtists = mutableSetOf<String>()
+        for (song in candidatePool) {
+            val artistKey = song.artist.trim().lowercase()
+            if (chosenSeeds.isEmpty() || artistKey !in usedArtists) {
+                chosenSeeds += song
+                if (artistKey.isNotEmpty()) usedArtists += artistKey
+                if (chosenSeeds.size >= 2) break
+            }
+        }
+
+        val shelves = mutableListOf<BecauseYouListenedShelf>()
+        for (seed in chosenSeeds) {
+            val flow = runCatching {
+                container.apiClient.getFlowSongs(
+                    songIds = listOf(seed.id),
+                    limit = 16,
+                    excludeKnown = true
+                )
+            }.getOrDefault(emptyList())
+                .filter { it.id != seed.id && it.id !in knownIds }
+                .distinctBy { it.id }
+
+            val finalSongs = if (flow.size >= 4) {
+                flow
+            } else {
+                // Retry without excluding known history if user has a small catalog overlap
+                runCatching {
+                    container.apiClient.getFlowSongs(
+                        songIds = listOf(seed.id),
+                        limit = 16,
+                        excludeKnown = false
+                    )
+                }.getOrDefault(emptyList())
+                    .filter { it.id != seed.id }
+                    .distinctBy { it.id }
+            }
+
+            if (finalSongs.size >= 3) {
+                shelves += BecauseYouListenedShelf(seed = seed, songs = finalSongs.take(14))
+            }
+        }
+        return shelves
+    }
+
+    suspend fun loadProfile(codeOrId: String): Result<ProfileResponse> = runCatching {
+        val target = codeOrId.trim().ifBlank { throw IllegalArgumentException("Missing profile target") }
+        container.apiClient.getProfile(target)
+            ?: throw IllegalStateException("Could not load profile.")
+    }
+
+    suspend fun loadOwnProfile(user: User): Result<ProfileResponse> = runCatching {
+        val candidates = listOfNotNull(
+            user.code?.takeIf { it.isNotBlank() },
+            user.username.takeIf { it.isNotBlank() },
+            user.id.takeIf { it.isNotBlank() },
+            "me"
+        ).distinct()
+        var loaded: ProfileResponse? = null
+        for (candidate in candidates) {
+            loaded = runCatching { container.apiClient.getProfile(candidate) }.getOrNull()
+            if (loaded != null) break
+        }
+        loaded ?: throw IllegalStateException("Could not load your profile.")
+    }
+
+    suspend fun loadFriendSuggestions(): List<FriendSuggestion> =
+        runCatching { container.apiClient.getFriendSuggestions() }.getOrDefault(emptyList())
 
     private var importJob: Job? = null
 

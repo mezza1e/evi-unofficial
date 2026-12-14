@@ -65,7 +65,7 @@ class PlaybackLoopReproductionTest {
 
     @Before
     fun setUp() {
-        EviMediaSourceSupport.clearRedirectCache()
+        EviMediaSourceSupport.clearAllTransientCaches()
         context = ApplicationProvider.getApplicationContext()
         cacheDir = File(context.cacheDir, "repro_cache_${System.nanoTime()}").apply { mkdirs() }
         streamCache = SimpleCache(
@@ -310,11 +310,13 @@ class PlaybackLoopReproductionTest {
     @Test
     fun repeatModeOne_with302Redirects_preservesStableUriCachesAndReusesCache() {
         val mp3Bytes = generateMp3Bytes(30)
+        val streamHits = AtomicInteger(0)
         val cdnHits = AtomicInteger(0)
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
                 return if (path.startsWith("/api/stream/")) {
+                    streamHits.incrementAndGet()
                     MockResponse()
                         .setResponseCode(302)
                         .addHeader("Location", server.url("/cdn/ephemeral_tok_${System.nanoTime()}.mp3").toString())
@@ -344,7 +346,14 @@ class PlaybackLoopReproductionTest {
         player.prepare()
         player.play()
 
-        assertTrue(advanceUntil(clock, 1200, 100L) { repeatCount >= 3 })
+        assertTrue(
+            "Expected player to become READY (state=${player.playbackState} err=${player.playerError} streamHits=${streamHits.get()} cdnHits=${cdnHits.get()})",
+            advanceUntil(clock, 2000, 25L) { player.playbackState == Player.STATE_READY }
+        )
+        assertTrue(
+            "Expected 3 repeats (repeatCount=$repeatCount state=${player.playbackState} pos=${player.currentPosition} dur=${player.duration} err=${player.playerError} streamHits=${streamHits.get()} cdnHits=${cdnHits.get()})",
+            advanceUntil(clock, 1200, 100L) { repeatCount >= 3 }
+        )
         assertEquals(0, streamCache.getCachedSpans("r1_320").size)
         val storedRedir = ContentMetadata.getRedirectedUri(streamCache.getContentMetadata("r1_320"))
         assertNull("StableUriDataSource must prevent ephemeral 302 redirect from sticking in cache", storedRedir)

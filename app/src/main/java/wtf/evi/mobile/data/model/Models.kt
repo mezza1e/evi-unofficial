@@ -174,40 +174,44 @@ data class User(
     val username: String = "",
     val displayName: String = "",
     val avatar: String? = null,
+    val code: String = "",
     val premium: Boolean = false
 ) {
     val label: String
         get() = displayName.ifBlank { username.ifBlank { "Evi User" } }
 
-    fun resolvedAvatarUrl(size: Int? = null): String {
-        val raw = avatar?.trim().orEmpty()
-        if (raw.isBlank()) return ""
-        val isAnimated = raw.contains("/a_") || raw.contains("a_") || raw.endsWith(".gif")
+    fun resolvedAvatarUrl(size: Int? = null): String =
+        resolveDiscordOrEviAvatarUrl(id = id, avatar = avatar, size = size)
+}
 
-        var fullUrl = when {
-            raw.startsWith("http://") || raw.startsWith("https://") -> raw
-            raw.startsWith("/") -> "$EVI_BASE_URL$raw"
-            id.isNotBlank() -> "https://cdn.discordapp.com/avatars/$id/$raw"
-            else -> "$EVI_BASE_URL/api/avatar/$raw"
-        }
+internal fun resolveDiscordOrEviAvatarUrl(id: String, avatar: String?, size: Int? = null): String {
+    val raw = avatar?.trim().orEmpty()
+    if (raw.isBlank()) return ""
+    val isAnimated = raw.contains("/a_") || raw.contains("a_") || raw.endsWith(".gif")
 
-        if (isAnimated && fullUrl.contains("cdn.discordapp.com/avatars/")) {
-            fullUrl = when {
-                fullUrl.contains(".png") -> fullUrl.replace(".png", ".gif")
-                fullUrl.contains(".webp") -> fullUrl.replace(".webp", ".gif")
-                !fullUrl.contains(".gif") -> "$fullUrl.gif"
-                else -> fullUrl
-            }
-        }
-        if (size != null) {
-            fullUrl = if (fullUrl.contains("?")) {
-                if (!fullUrl.contains("size=")) "$fullUrl&size=$size" else fullUrl
-            } else {
-                "$fullUrl?size=$size"
-            }
-        }
-        return fullUrl
+    var fullUrl = when {
+        raw.startsWith("http://") || raw.startsWith("https://") -> raw
+        raw.startsWith("/") -> "$EVI_BASE_URL$raw"
+        id.isNotBlank() -> "https://cdn.discordapp.com/avatars/$id/$raw"
+        else -> "$EVI_BASE_URL/api/avatar/$raw"
     }
+
+    if (isAnimated && fullUrl.contains("cdn.discordapp.com/avatars/")) {
+        fullUrl = when {
+            fullUrl.contains(".png") -> fullUrl.replace(".png", ".gif")
+            fullUrl.contains(".webp") -> fullUrl.replace(".webp", ".gif")
+            !fullUrl.contains(".gif") -> "$fullUrl.gif"
+            else -> fullUrl
+        }
+    }
+    if (size != null) {
+        fullUrl = if (fullUrl.contains("?")) {
+            if (!fullUrl.contains("size=")) "$fullUrl&size=$size" else fullUrl
+        } else {
+            "$fullUrl?size=$size"
+        }
+    }
+    return fullUrl
 }
 
 @Serializable
@@ -288,15 +292,36 @@ data class Mix(
     val subtitle: String = "",
     val artistId: String = "",
     val artistName: String = "",
+    val artistNames: List<String> = emptyList(),
+    val seedSongs: List<Song> = emptyList(),
     val cover: String = "",
     val songs: List<Song> = emptyList()
 ) {
+    fun resolvedTitle(): String =
+        title.ifBlank { if (index > 0) "Daily Mix $index" else "Daily Mix ${index + 1}" }
+
+    fun resolvedSubtitle(): String {
+        if (subtitle.isNotBlank()) return subtitle
+        val artists = (artistNames + listOf(artistName) + seedSongs.map { it.artist })
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(3)
+        return if (artists.isNotEmpty()) "${artists.joinToString(", ")} and more" else "Made for you"
+    }
+
     fun resolvedCoverUrl(): String {
         val raw = cover.ifBlank { songs.firstOrNull()?.resolvedCoverUrl(512) ?: "" }
         if (raw.isBlank()) return ""
         return if (raw.startsWith("http")) raw else "$EVI_BASE_URL$raw"
     }
 }
+
+@Serializable
+data class BecauseYouListenedShelf(
+    val seed: Song = Song(),
+    val songs: List<Song> = emptyList()
+)
 
 @Serializable
 data class MixesResponse(
@@ -311,10 +336,23 @@ data class SongsResponse(
 @Serializable
 data class WeeklyPlaylist(
     val id: String = "",
+    val kind: String = "",
     val title: String = "",
     val subtitle: String = "",
     val songs: List<Song> = emptyList()
-)
+) {
+    fun resolvedTitle(): String = when {
+        title.isNotBlank() -> title
+        kind == "radar" -> "Release Radar"
+        else -> "Discover Weekly"
+    }
+
+    fun resolvedSubtitle(): String = when {
+        subtitle.isNotBlank() -> subtitle
+        kind == "radar" -> "New music from artists you follow"
+        else -> "Songs you haven't heard yet"
+    }
+}
 
 @Serializable
 data class WeeklyResponse(
@@ -426,6 +464,53 @@ data class ApiErrorBody(
 )
 
 @Serializable
+data class SharedSongDto(
+    val id: String = "",
+    val title: String = "",
+    val artist: String = "",
+    val artistId: String = "",
+    val album: String = "",
+    val cover: String = "",
+    val url: String = "",
+    val duration: Double = 0.0
+) {
+    fun toSong(): Song = Song(
+        id = id,
+        title = title,
+        artist = artist,
+        artistId = artistId,
+        album = album,
+        duration = duration,
+        coverUrl = cover,
+        coverUrlLarge = cover,
+        url = url
+    )
+}
+
+@Serializable
+data class FriendUser(
+    val id: String = "",
+    val username: String = "",
+    val displayName: String = "",
+    val avatar: String? = null,
+    val code: String = ""
+) {
+    val label: String
+        get() = displayName.ifBlank { username.ifBlank { "Friend" } }
+
+    fun resolvedAvatarUrl(size: Int? = null): String =
+        resolveDiscordOrEviAvatarUrl(id = id, avatar = avatar, size = size)
+}
+
+@Serializable
+data class FriendNowPlaying(
+    val song: SharedSongDto? = null,
+    val positionMs: Long = 0L,
+    val playing: Boolean = false,
+    val since: Long = 0L
+)
+
+@Serializable
 data class FriendItem(
     val id: String = "",
     val username: String = "",
@@ -433,41 +518,199 @@ data class FriendItem(
     val avatar: String? = null,
     val song: Song? = null,
     val playing: Boolean = false,
-    val updatedAt: Long = 0L
+    val updatedAt: Long = 0L,
+    val user: FriendUser? = null,
+    val status: String = "",
+    val nowPlaying: FriendNowPlaying? = null,
+    val jamId: String? = null
 ) {
+    val resolvedId: String
+        get() = user?.id?.takeIf { it.isNotBlank() } ?: id
+
+    val resolvedUsername: String
+        get() = user?.username?.takeIf { it.isNotBlank() } ?: username
+
+    val resolvedDisplayName: String
+        get() = user?.displayName?.takeIf { it.isNotBlank() }
+            ?: displayName.ifBlank { resolvedUsername.ifBlank { "Friend" } }
+
+    val resolvedCode: String
+        get() = user?.code?.takeIf { it.isNotBlank() } ?: resolvedId
+
+    val resolvedStatus: String
+        get() = status.ifBlank {
+            if (playing || nowPlaying?.playing == true || resolvedSong != null) "online" else "offline"
+        }.lowercase()
+
+    val isOffline: Boolean
+        get() = resolvedStatus == "offline"
+
+    val resolvedSong: Song?
+        get() = nowPlaying?.song?.takeIf { it.id.isNotBlank() }?.toSong() ?: song?.takeIf { it.id.isNotBlank() }
+
+    val isListeningNow: Boolean
+        get() = !isOffline && resolvedSong != null
+
     fun resolvedAvatarUrl(size: Int? = null): String {
-        val raw = avatar?.trim().orEmpty()
-        if (raw.isBlank()) return ""
-        val isAnimated = raw.contains("/a_") || raw.contains("a_") || raw.endsWith(".gif")
-        var fullUrl = when {
-            raw.startsWith("http://") || raw.startsWith("https://") -> raw
-            raw.startsWith("/") -> "$EVI_BASE_URL$raw"
-            id.isNotBlank() -> "https://cdn.discordapp.com/avatars/$id/$raw"
-            else -> "$EVI_BASE_URL/api/avatar/$raw"
-        }
-        if (isAnimated && fullUrl.contains("cdn.discordapp.com/avatars/")) {
-            fullUrl = when {
-                fullUrl.contains(".png") -> fullUrl.replace(".png", ".gif")
-                fullUrl.contains(".webp") -> fullUrl.replace(".webp", ".gif")
-                !fullUrl.contains(".gif") -> "$fullUrl.gif"
-                else -> fullUrl
-            }
-        }
-        if (size != null) {
-            fullUrl = if (fullUrl.contains("?")) {
-                if (!fullUrl.contains("size=")) "$fullUrl&size=$size" else fullUrl
-            } else {
-                "$fullUrl?size=$size"
-            }
-        }
-        return fullUrl
+        val rawAvatar = user?.avatar ?: avatar
+        return resolveDiscordOrEviAvatarUrl(id = resolvedId, avatar = rawAvatar, size = size)
     }
 }
 
 @Serializable
-data class FriendsResponse(
-    val friends: List<FriendItem> = emptyList()
+data class FriendRequest(
+    val user: FriendUser = FriendUser(),
+    val direction: String = ""
 )
+
+@Serializable
+data class FriendsResponse(
+    val friends: List<FriendItem> = emptyList(),
+    val requests: List<FriendRequest> = emptyList()
+)
+
+@Serializable
+data class FriendSuggestion(
+    val user: FriendUser = FriendUser(),
+    val mutual: Int = 0
+)
+
+@Serializable
+data class FriendSuggestionsResponse(
+    val people: List<FriendSuggestion> = emptyList()
+)
+
+@Serializable
+data class FriendActionResponse(
+    val ok: Boolean = false,
+    val accepted: Boolean = false,
+    val user: FriendUser? = null,
+    val error: String? = null
+)
+
+@Serializable
+data class ProfileFavArtist(
+    val id: String = "",
+    val name: String = "",
+    val cover: String = ""
+)
+
+@Serializable
+data class ProfileUser(
+    val id: String = "",
+    val username: String = "",
+    val displayName: String = "",
+    val avatar: String? = null,
+    val code: String = "",
+    val premium: Boolean = false,
+    val flairs: List<String> = emptyList()
+) {
+    val label: String
+        get() = displayName.ifBlank { username.ifBlank { "Evi User" } }
+
+    fun resolvedAvatarUrl(size: Int? = null): String =
+        resolveDiscordOrEviAvatarUrl(id = id, avatar = avatar, size = size)
+}
+
+@Serializable
+data class ProfilePrefs(
+    val bio: String = "",
+    val banner: String? = null,
+    val accent: String? = null,
+    val favSong: SharedSongDto? = null,
+    val favArtist: ProfileFavArtist? = null,
+    val showTopSongs: Boolean = true,
+    val showRecent: Boolean = true,
+    val showPlaylists: Boolean = true
+)
+
+@Serializable
+data class ProfileStats(
+    val friends: Int = 0,
+    val following: Int = 0,
+    val uniqueTracks: Int = 0
+)
+
+@Serializable
+data class ProfileMonthStats(
+    val plays: Int = 0,
+    val artists: Int = 0,
+    val daily: List<Int> = emptyList()
+)
+
+@Serializable
+data class ProfileListening(
+    val seconds: Long = 0L,
+    val month: ProfileMonthStats? = null
+)
+
+@Serializable
+data class ProfileRankedTrack(
+    val song: SharedSongDto = SharedSongDto(),
+    val plays: Int = 0
+)
+
+@Serializable
+data class ProfileRankedArtist(
+    val id: String = "",
+    val name: String = "",
+    val cover: String = "",
+    val plays: Int = 0
+)
+
+@Serializable
+data class ProfileTaste(
+    val range: String = "",
+    val tracks: List<ProfileRankedTrack> = emptyList(),
+    val artists: List<ProfileRankedArtist> = emptyList()
+)
+
+@Serializable
+data class ProfileRecentEntry(
+    val song: SharedSongDto = SharedSongDto(),
+    val playedAt: Long = 0L
+)
+
+@Serializable
+data class ProfilePlaylistSummary(
+    val id: String = "",
+    val name: String = "",
+    val count: Int = 0,
+    val cover: String? = null,
+    val mosaic: List<String> = emptyList(),
+    val shareCode: String? = null
+) {
+    fun resolvedCoverUrl(): String {
+        val raw = cover?.takeIf { it.isNotBlank() } ?: mosaic.firstOrNull().orEmpty()
+        if (raw.isBlank()) return ""
+        return if (raw.startsWith("http")) raw else "$EVI_BASE_URL$raw"
+    }
+}
+
+@Serializable
+data class ProfileViewer(
+    val self: Boolean = false,
+    val friends: Boolean = false,
+    val request: String? = null
+)
+
+@Serializable
+data class ProfileResponse(
+    val user: ProfileUser = ProfileUser(),
+    val prefs: ProfilePrefs = ProfilePrefs(),
+    val stats: ProfileStats = ProfileStats(),
+    val listening: ProfileListening = ProfileListening(),
+    val taste: ProfileTaste? = null,
+    val recent: List<ProfileRecentEntry> = emptyList(),
+    val playlists: List<ProfilePlaylistSummary> = emptyList(),
+    val nowPlaying: FriendNowPlaying? = null,
+    val viewer: ProfileViewer = ProfileViewer(),
+    val mutuals: List<FriendUser> = emptyList(),
+    val mutualCount: Int? = null
+) {
+    val totalHoursListened: Double
+        get() = listening.seconds.coerceAtLeast(0L) / 3600.0
+}
 
 enum class AppTheme(val label: String, val bgHex: Long, val surfaceHex: Long, val surfaceElevatedHex: Long) {
     EVI_BLACK("EviBlack", 0xFF09090B, 0xFF121216, 0xFF1B1B22),
