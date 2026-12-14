@@ -38,6 +38,8 @@ import wtf.evi.mobile.data.model.User
 import wtf.evi.mobile.data.network.EviApiClient
 import wtf.evi.mobile.data.network.SessionCookieJar
 import wtf.evi.mobile.data.store.DownloadStore
+import wtf.evi.mobile.data.store.LocalMp3ImportOutcome
+import wtf.evi.mobile.data.store.LocalTracksStore
 import wtf.evi.mobile.data.store.PlaybackStateStore
 import wtf.evi.mobile.data.store.SettingsStore
 import java.io.File
@@ -100,6 +102,7 @@ class AppContainer(context: Context) {
     val settingsStore = SettingsStore(context)
     val downloadStore = DownloadStore(context)
     val playbackStateStore = PlaybackStateStore(context)
+    val localTracksStore = LocalTracksStore(context)
     val connectionPool = ConnectionPool(maxIdleConnections = 16, keepAliveDuration = 5, TimeUnit.MINUTES)
     private val streamingConnectionPool = ConnectionPool(maxIdleConnections = 12, keepAliveDuration = 5, TimeUnit.MINUTES)
 
@@ -189,7 +192,10 @@ class AppContainer(context: Context) {
     private val _likedIds = MutableStateFlow<Set<String>>(emptySet())
     val likedIds: StateFlow<Set<String>> = _likedIds.asStateFlow()
 
-    private val _playlists = MutableStateFlow<List<Playlist>>(emptyList())
+    private var remotePlaylists: List<Playlist> = emptyList()
+    private var remoteHistory: List<HistoryEntry> = emptyList()
+
+    private val _playlists = MutableStateFlow<List<Playlist>>(localTracksStore.localPlaylists)
     val playlists: StateFlow<List<Playlist>> = _playlists.asStateFlow()
 
     private val _follows = MutableStateFlow<List<Artist>>(emptyList())
@@ -198,7 +204,7 @@ class AppContainer(context: Context) {
     private val _followedIds = MutableStateFlow<Set<String>>(emptySet())
     val followedIds: StateFlow<Set<String>> = _followedIds.asStateFlow()
 
-    private val _history = MutableStateFlow<List<HistoryEntry>>(emptyList())
+    private val _history = MutableStateFlow<List<HistoryEntry>>(localTracksStore.localHistory)
     val history: StateFlow<List<HistoryEntry>> = _history.asStateFlow()
 
     private val _friends = MutableStateFlow<List<FriendItem>>(emptyList())
@@ -231,6 +237,30 @@ class AppContainer(context: Context) {
         _sleepTimerRemainingMs.value = ms
     }
 
+    private fun publishLibraryState() {
+        _playlists.value = (localTracksStore.localPlaylists + remotePlaylists).distinctBy { it.id }
+        _history.value = LocalTracksStore.mergeHistoryEntries(remoteHistory, localTracksStore.localHistory)
+    }
+
+    suspend fun importMp3Files(
+        uris: List<android.net.Uri>,
+        playlistName: String
+    ): Result<LocalMp3ImportOutcome> {
+        val result = localTracksStore.importMp3Uris(uris, playlistName)
+        result.onSuccess { outcome ->
+            publishLibraryState()
+            emitToast("Imported ${outcome.importedCount} MP3 ${if (outcome.importedCount == 1) "file" else "files"} into \"${outcome.playlist.name}\"")
+        }.onFailure { err ->
+            emitToast(err.message ?: "MP3 import failed")
+        }
+        return result
+    }
+
+    fun recordSongPlay(song: Song) {
+        localTracksStore.recordPlay(song)
+        publishLibraryState()
+    }
+
     suspend fun refreshSessionAndLibrary() {
         val me = runCatching { apiClient.getAuthMe() }.getOrNull()
         _currentUser.value = me?.user
@@ -239,12 +269,13 @@ class AppContainer(context: Context) {
         } else {
             _likes.value = emptyList()
             _likedIds.value = emptySet()
-            _playlists.value = emptyList()
+            remotePlaylists = emptyList()
             _follows.value = emptyList()
             _followedIds.value = emptySet()
-            _history.value = emptyList()
+            remoteHistory = emptyList()
             _friends.value = emptyList()
             _friendRequests.value = emptyList()
+            publishLibraryState()
         }
     }
 
@@ -253,13 +284,14 @@ class AppContainer(context: Context) {
         _likes.value = likesList
         _likedIds.value = likesList.map { it.id }.toSet()
 
-        _playlists.value = apiClient.getPlaylists()
+        remotePlaylists = apiClient.getPlaylists()
 
         val followedList = apiClient.getFollows()
         _follows.value = followedList
         _followedIds.value = followedList.map { it.id }.toSet()
 
-        _history.value = apiClient.getHistory()
+        remoteHistory = apiClient.getHistory()
+        publishLibraryState()
         refreshFriends()
     }
 
@@ -325,7 +357,8 @@ class AppContainer(context: Context) {
                 ?: throw IllegalStateException("Playlist could not be saved.")
         }
         attempt.onSuccess { created ->
-            _playlists.value = listOf(created) + _playlists.value.filterNot { it.id == created.id }
+            remotePlaylists = listOf(created) + remotePlaylists.filterNot { it.id == created.id }
+            publishLibraryState()
             emitToast("Created \"${created.name}\"")
         }.onFailure {
             refreshLibraryOnly()
@@ -337,41 +370,70 @@ class AppContainer(context: Context) {
         createPlaylistResult(name, songs).getOrNull()
 
     suspend fun addSongToPlaylist(playlist: Playlist, song: Song) {
+        if (LocalTracksStore.isLocalPlaylistId(playlist.id)) {
+            localTracksStore.addSongToPlaylist(playlist.id, song)
+            publishLibraryState()
+            emitToast("Added to ${playlist.name}")
+            return
+        }
         val updated = runCatching { apiClient.addSongsToPlaylist(playlist, listOf(song)) }.getOrNull()
         if (updated != null) {
-            _playlists.value = _playlists.value.map { if (it.id == updated.id) updated else it }
+            remotePlaylists = remotePlaylists.map { if (it.id == updated.id) updated else it }
+            publishLibraryState()
             emitToast("Added to ${playlist.name}")
         } else {
-            // Optimistic update so UI reflects the addition immediately
             val localUpdated = playlist.copy(songs = playlist.songs.filterNot { it.id == song.id } + song)
-            _playlists.value = _playlists.value.map { if (it.id == localUpdated.id) localUpdated else it }
+            remotePlaylists = remotePlaylists.map { if (it.id == localUpdated.id) localUpdated else it }
+            publishLibraryState()
             emitToast("Added to ${playlist.name}")
         }
     }
 
     suspend fun removeSongFromPlaylist(playlist: Playlist, songId: String) {
+        if (LocalTracksStore.isLocalPlaylistId(playlist.id)) {
+            localTracksStore.removeSongFromPlaylist(playlist.id, songId)
+            publishLibraryState()
+            emitToast("Removed from ${playlist.name}")
+            return
+        }
         val updated = runCatching { apiClient.removeSongFromPlaylist(playlist, songId) }.getOrNull()
         if (updated != null) {
-            _playlists.value = _playlists.value.map { if (it.id == updated.id) updated else it }
+            remotePlaylists = remotePlaylists.map { if (it.id == updated.id) updated else it }
+            publishLibraryState()
             emitToast("Removed from ${playlist.name}")
         } else {
-            // Optimistic update so UI reflects the removal immediately
             val localUpdated = playlist.copy(songs = playlist.songs.filterNot { it.id == songId })
-            _playlists.value = _playlists.value.map { if (it.id == localUpdated.id) localUpdated else it }
+            remotePlaylists = remotePlaylists.map { if (it.id == localUpdated.id) localUpdated else it }
+            publishLibraryState()
             emitToast("Removed from ${playlist.name}")
         }
     }
 
     suspend fun renamePlaylist(playlist: Playlist, newName: String) {
+        if (LocalTracksStore.isLocalPlaylistId(playlist.id)) {
+            if (localTracksStore.renamePlaylist(playlist.id, newName) != null) {
+                publishLibraryState()
+                emitToast("Renamed playlist")
+            }
+            return
+        }
         val updated = runCatching { apiClient.renamePlaylist(playlist, newName) }.getOrNull()
         if (updated != null) {
-            _playlists.value = _playlists.value.map { if (it.id == updated.id) updated else it }
+            remotePlaylists = remotePlaylists.map { if (it.id == updated.id) updated else it }
+            publishLibraryState()
             emitToast("Renamed playlist")
         }
     }
 
     suspend fun deletePlaylist(playlistId: String) {
-        _playlists.value = _playlists.value.filterNot { it.id == playlistId }
+        if (LocalTracksStore.isLocalPlaylistId(playlistId)) {
+            localTracksStore.deletePlaylist(playlistId)
+            publishLibraryState()
+            emitToast("Playlist deleted")
+            return
+        }
+        remotePlaylists = remotePlaylists.filterNot { it.id == playlistId }
+        publishLibraryState()
         apiClient.deletePlaylist(playlistId)
         emitToast("Playlist deleted")
     }
@@ -381,12 +443,13 @@ class AppContainer(context: Context) {
         _currentUser.value = null
         _likes.value = emptyList()
         _likedIds.value = emptySet()
-        _playlists.value = emptyList()
+        remotePlaylists = emptyList()
         _follows.value = emptyList()
         _followedIds.value = emptySet()
-        _history.value = emptyList()
+        remoteHistory = emptyList()
         _friends.value = emptyList()
         _friendRequests.value = emptyList()
+        publishLibraryState()
         emitToast("Signed out")
     }
 }

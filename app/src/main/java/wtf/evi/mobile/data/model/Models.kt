@@ -40,7 +40,11 @@ data class Song(
             if (artId.isNotBlank()) "/api/artwork?id=$artId" else ""
         }
         if (raw.isBlank()) return ""
-        val abs = if (raw.startsWith("http")) raw else "$EVI_BASE_URL$raw"
+        val abs = if (raw.startsWith("http") || raw.startsWith("file://") || raw.startsWith("content://")) {
+            raw
+        } else {
+            "$EVI_BASE_URL$raw"
+        }
         if (!abs.contains("/api/artwork")) return abs
         var out = abs
         if (!out.contains("size=")) {
@@ -102,7 +106,11 @@ data class Album(
             if (artId.isNotBlank()) "/api/artwork?id=$artId" else ""
         }
         if (raw.isBlank()) return ""
-        val abs = if (raw.startsWith("http")) raw else "$EVI_BASE_URL$raw"
+        val abs = if (raw.startsWith("http") || raw.startsWith("file://") || raw.startsWith("content://")) {
+            raw
+        } else {
+            "$EVI_BASE_URL$raw"
+        }
         if (!abs.contains("/api/artwork")) return abs
         var out = abs
         if (!out.contains("size=")) out = "$out&size=$size"
@@ -621,7 +629,30 @@ data class ProfilePrefs(
     val favArtist: ProfileFavArtist? = null,
     val showTopSongs: Boolean = true,
     val showRecent: Boolean = true,
-    val showPlaylists: Boolean = true
+    val showPlaylists: Boolean = true,
+    val featuredBadges: List<String> = emptyList()
+)
+
+@Serializable
+data class ProfileBadges(
+    val earned: List<String> = emptyList()
+)
+
+@Serializable
+data class FlairDef(
+    val id: String = "",
+    val label: String = "",
+    val desc: String = "",
+    val icon: String = "",
+    val color: String = "",
+    val sortOrder: Int = 0,
+    val enabled: Boolean = true,
+    val universal: Boolean = false
+)
+
+@Serializable
+data class FlairsResponse(
+    val users: Map<String, List<FlairDef>> = emptyMap()
 )
 
 @Serializable
@@ -698,6 +729,7 @@ data class ProfileViewer(
 data class ProfileResponse(
     val user: ProfileUser = ProfileUser(),
     val prefs: ProfilePrefs = ProfilePrefs(),
+    val badges: ProfileBadges = ProfileBadges(),
     val stats: ProfileStats = ProfileStats(),
     val listening: ProfileListening = ProfileListening(),
     val taste: ProfileTaste? = null,
@@ -712,8 +744,15 @@ data class ProfileResponse(
         get() = listening.seconds.coerceAtLeast(0L) / 3600.0
 }
 
-enum class AppTheme(val label: String, val bgHex: Long, val surfaceHex: Long, val surfaceElevatedHex: Long) {
+enum class AppTheme(
+    val label: String,
+    val bgHex: Long,
+    val surfaceHex: Long,
+    val surfaceElevatedHex: Long,
+    val isLight: Boolean = false
+) {
     EVI_BLACK("EviBlack", 0xFF09090B, 0xFF121216, 0xFF1B1B22),
+    LIGHT("Light", 0xFFF7F7FA, 0xFFFFFFFF, 0xFFECEEF3, isLight = true),
     GRAPHITE("Graphite", 0xFF141418, 0xFF1D1E24, 0xFF272830),
     MIDNIGHT("Midnight", 0xFF0A0F1E, 0xFF11182E, 0xFF1A2442),
     PLUM("Plum", 0xFF140B1A, 0xFF1E1228, 0xFF2B1A38),

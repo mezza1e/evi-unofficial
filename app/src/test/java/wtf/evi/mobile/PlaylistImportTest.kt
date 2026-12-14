@@ -561,6 +561,53 @@ class PlaylistImportTest {
     }
 
     @Test
+    fun youTubePlaylistParserHandlesRealNestedLockupMetadataViewModel() {
+        val html = """
+            <html><body>
+            <script>window['ytInitialData'] = JSON.parse(el.textContent);</script>
+            <script>var ytInitialData = {
+              "metadata": {"playlistMetadataRenderer": {"title": "jwp"}},
+              "contents": {
+                "items": [
+                  {
+                    "lockupViewModel": {
+                      "contentImage": {
+                        "thumbnailViewModel": {
+                          "overlays": [
+                            {"thumbnailBottomOverlayViewModel": {"badges": [{"thumbnailBadgeViewModel": {"text": "2:45"}}]}}
+                          ]
+                        }
+                      },
+                      "metadata": {
+                        "lockupMetadataViewModel": {
+                          "title": {"content": "The Climax (Prod. Jvst X)"},
+                          "metadata": {
+                            "contentMetadataViewModel": {
+                              "metadataRows": [
+                                {"metadataParts": [{"text": {"content": "JustWarrenPeace"}}]}
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            };</script>
+            </body></html>
+        """.trimIndent()
+
+        val parsed = YouTubePlaylistParser.parseHtml(html)
+        assertNotNull(parsed)
+        assertEquals("jwp", parsed!!.name)
+        assertEquals(1, parsed.tracks.size)
+        assertEquals("The Climax (Prod. Jvst X)", parsed.tracks[0].title)
+        assertEquals("JustWarrenPeace", parsed.tracks[0].artist)
+        assertEquals(165.0, parsed.tracks[0].duration, 0.1)
+    }
+
+    @Test
     fun soundCloudHtmlParserExtractsHydrationPlaylistAndStubTrackIds() {
         val html = """
             <html><body>

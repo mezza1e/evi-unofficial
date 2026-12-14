@@ -7,9 +7,9 @@ import sys
 
 owner = "mezza1e"
 repo = "evi-unofficial"
-tag_name = "v1.0.13"
-release_title = "Evi Unofficial v1.0.13"
-apk_name = "Evi-Unofficial-1.0.13.apk"
+tag_name = "v1.0.14"
+release_title = "Evi Unofficial v1.0.14"
+apk_name = "Evi-Unofficial-1.0.14.apk"
 apk_path = os.path.join(os.path.dirname(__file__), apk_name)
 
 if not os.path.exists(apk_path):
@@ -47,19 +47,20 @@ headers = {
 }
 
 # 3. Prepare Release Description
-release_body = f"""## 🎵 Evi Unofficial v1.0.13
+release_body = f"""## 🎵 Evi Unofficial v1.0.14
 
-Adds cold-start playback state restoration, YouTube & SoundCloud playlist importing, full Home personalization shelves, a new Friends tab replacing Charts, and a dedicated Profile tab.
+Adds Light Mode, direct MP3 importing with play-count tracking, unlisted YouTube playlist parsing fix, dynamic community-driven Trending Now/Radio/Trending Searches, green online status in Library Friends, clickable Profile Badges with descriptions, and pull-to-refresh on Profiles.
 
 ### ✨ What's New:
-- 🔄 **Last Song Restoration Across App Restarts (`PlaybackStateStore.kt`, `EviPlaybackService.kt`, `PlaybackController.kt`)**: Restores the last played track, queue, position, shuffle, and repeat mode immediately on cold launch in a paused state without auto-playing.
-- 📺 **YouTube & SoundCloud Playlist Import (`PlaylistImporter.kt`, `EviApiClient.kt`)**: Supports `youtube.com/playlist?list=...`, `music.youtube.com`, `watch?v=...&list=...`, `youtu.be`, `soundcloud.com/.../sets/...`, `/likes`, and `on.soundcloud.com/...` shortlinks, with HTML metadata fallback parsers (`ytInitialData` and SoundCloud `window.__sc_hydration` + `/tracks` hydration).
-- 🏠 **Expanded Home Page (`MainScreens.kt`, `EviViewModel.kt`)**: Adds **Jump back in**, **Recently played**, **Made for you** (`Discover Weekly`, `Release Radar`, `Liked Songs Mix`), **Daily mixes**, **Because you listened** (`/api/flow`), **Recommended for you**, and **Your artists**.
-- 👥 **Friends Tab (`FriendsAndProfileScreens.kt`, `MainActivity.kt`)**: Replaces the Charts tab with live friend listening activity (`online`/`idle`/`offline` indicators), 1-tap listening to what friends are playing, friend requests & suggestions, and adding friends by code/username.
-- 👤 **User & Friend Profiles (`FriendsAndProfileScreens.kt`)**: Adds a dedicated **Profile** tab to the right of Library plus clickable friend profiles showing **hours listened**, **plays (30d)**, **songs heard**, 30-day listening activity, pinned favorites, top songs/artists, public playlists, and recently played tracks.
+- 🔥 **Community-Driven Trending Now, Radio, & Trending Searches (`EviViewModel.kt`, `MainScreens.kt`)**: **Trending now** and **Trending searches** now aggregate frequent listens across Evi listeners and recommendations instead of repeating static upstream catalog tracks, while the Home **Radio** filter builds fresh dynamic queues via `/api/next` and `/api/flow`.
+- 📺 **Unlisted YouTube Playlist Import Fix (`PlaylistImporter.kt`, `EviApiClient.kt`)**: Fixed `YouTubePlaylistParser` to read modern `lockupViewModel.metadata.lockupMetadataViewModel` payloads (such as unlisted playlists like `PLP2JfWD0AyZI`) and added Google public consent cookies on fallback requests.
+- 🎵 **Direct MP3 File Import (`LocalTracksStore.kt`, `MainScreens.kt`, `EviPlaybackService.kt`)**: Added **Select MP3 files from device** directly inside the Library Import dialog, extracting ID3 metadata and cover art, saving persistently into local playlists, and counting plays toward listening stats and history.
+- ☀️ **Light Mode Theme (`Models.kt`, `EviTheme.kt`, `MainActivity.kt`, `NowPlayingSheet.kt`)**: Added **Light** to Theme settings with readable contrast and dynamic light/dark system status/navigation bar icons.
+- 🟢 **Library Friends Online Color (`MainScreens.kt`, `FriendsAndProfileScreens.kt`)**: Online friends now show distinct green status indicators and colored online status text in Library -> Friends as well as the Friends tab.
+- 🏅 **Profile Badges & Pull-to-Refresh (`FriendsAndProfileScreens.kt`, `EviApiClient.kt`)**: Displays user flairs (`/api/flairs`), Evi Premium badge, and earned milestone badges on profile pages—tapping any badge explains what it means—plus pull-to-refresh (`PullToRefreshBox`) when scrolling up at the top of a profile.
 
 ### 🔒 Security & Verification:
-- Built and tested via `./gradlew.bat testDebugUnitTest assembleRelease` (`72/72` unit & ExoPlayer tests passed, `0` skipped).
+- Built and tested via `./gradlew.bat testDebugUnitTest assembleRelease` (`76/76` unit & ExoPlayer tests passed, `0` skipped).
 - **File**: `{apk_name}`
 - **SHA-256 Checksum**:
   `{sha256_hash}`

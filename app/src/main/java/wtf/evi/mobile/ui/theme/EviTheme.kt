@@ -6,6 +6,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -40,7 +41,8 @@ data class EviColors(
     val textPrimary: Color = Color(0xFFF5F5F7),
     val textSecondary: Color = Color(0xFFA1A1AA),
     val textMuted: Color = Color(0xFF71717A),
-    val border: Color = Color(0x1FFFFFFF)
+    val border: Color = Color(0x1FFFFFFF),
+    val isLight: Boolean = false
 )
 
 val LocalEviColors = staticCompositionLocalOf {
@@ -55,13 +57,14 @@ val LocalEviColors = staticCompositionLocalOf {
 }
 
 @Composable
-fun rememberCoverColor(imageUrl: String?): Color {
+fun rememberCoverColor(imageUrl: String?, isLightTheme: Boolean = false): Color {
     val context = LocalContext.current
-    var extracted by remember(imageUrl) { mutableStateOf(Color(0xFF1ED760)) }
+    val fallback = if (isLightTheme) Color(0xFF149E48) else Color(0xFF1ED760)
+    var extracted by remember(imageUrl, isLightTheme) { mutableStateOf(fallback) }
 
-    LaunchedEffect(imageUrl) {
+    LaunchedEffect(imageUrl, isLightTheme) {
         if (imageUrl.isNullOrBlank()) {
-            extracted = Color(0xFF1ED760)
+            extracted = fallback
             return@LaunchedEffect
         }
         val color = withContext(Dispatchers.IO) {
@@ -81,7 +84,7 @@ fun rememberCoverColor(imageUrl: String?): Color {
                                 palette.getDominantColor(0xFF1ED760.toInt())
                             )
                         )
-                        ensureReadableAccent(Color(argb))
+                        ensureReadableAccent(Color(argb), isLightTheme)
                     } else null
                 } else null
             }.getOrNull()
@@ -99,7 +102,7 @@ fun rememberCoverColor(imageUrl: String?): Color {
     return animated
 }
 
-private fun ensureReadableAccent(raw: Color): Color {
+private fun ensureReadableAccent(raw: Color, isLightTheme: Boolean = false): Color {
     val hsv = FloatArray(3)
     android.graphics.Color.RGBToHSV(
         (raw.red * 255).toInt(),
@@ -107,8 +110,14 @@ private fun ensureReadableAccent(raw: Color): Color {
         (raw.blue * 255).toInt(),
         hsv
     )
-    if (hsv[2] < 0.55f) hsv[2] = 0.72f
-    if (hsv[1] in 0.05f..0.35f) hsv[1] = 0.45f
+    if (isLightTheme) {
+        if (hsv[2] > 0.68f) hsv[2] = 0.56f
+        if (hsv[2] < 0.30f) hsv[2] = 0.40f
+        if (hsv[1] < 0.45f) hsv[1] = 0.60f
+    } else {
+        if (hsv[2] < 0.55f) hsv[2] = 0.72f
+        if (hsv[1] in 0.05f..0.35f) hsv[1] = 0.45f
+    }
     return Color(android.graphics.Color.HSVToColor(hsv))
 }
 
@@ -129,9 +138,15 @@ fun EviTheme(
     currentCoverUrl: String?,
     content: @Composable () -> Unit
 ) {
-    val coverColor = rememberCoverColor(currentCoverUrl)
     val theme: AppTheme = settings.theme
-    val rawAccent = if (settings.accent == AccentColor.COVER) coverColor else Color(settings.accent.colorHex)
+    val isLight = theme.isLight
+    val coverColor = rememberCoverColor(currentCoverUrl, isLightTheme = isLight)
+    val rawAccent = when {
+        settings.accent == AccentColor.COVER -> coverColor
+        isLight && settings.accent == AccentColor.WHITE -> Color(0xFF18181B)
+        isLight -> ensureReadableAccent(Color(settings.accent.colorHex), isLightTheme = true)
+        else -> Color(settings.accent.colorHex)
+    }
     val accent by animateColorAsState(targetValue = rawAccent, animationSpec = tween(300), label = "accent")
     val onAccent = if (accent.luminance() > 0.5f) Color(0xFF09090B) else Color.White
 
@@ -141,20 +156,39 @@ fun EviTheme(
         surfaceElevated = Color(theme.surfaceElevatedHex),
         accent = accent,
         onAccent = onAccent,
-        coverTint = coverColor
+        coverTint = coverColor,
+        textPrimary = if (isLight) Color(0xFF111114) else Color(0xFFF5F5F7),
+        textSecondary = if (isLight) Color(0xFF52525B) else Color(0xFFA1A1AA),
+        textMuted = if (isLight) Color(0xFF71717A) else Color(0xFF71717A),
+        border = if (isLight) Color(0x18000000) else Color(0x1FFFFFFF),
+        isLight = isLight
     )
 
-    val colorScheme = darkColorScheme(
-        primary = accent,
-        onPrimary = onAccent,
-        background = eviColors.background,
-        onBackground = eviColors.textPrimary,
-        surface = eviColors.surface,
-        onSurface = eviColors.textPrimary,
-        surfaceVariant = eviColors.surfaceElevated,
-        onSurfaceVariant = eviColors.textSecondary,
-        outline = eviColors.border
-    )
+    val colorScheme = if (isLight) {
+        lightColorScheme(
+            primary = accent,
+            onPrimary = onAccent,
+            background = eviColors.background,
+            onBackground = eviColors.textPrimary,
+            surface = eviColors.surface,
+            onSurface = eviColors.textPrimary,
+            surfaceVariant = eviColors.surfaceElevated,
+            onSurfaceVariant = eviColors.textSecondary,
+            outline = eviColors.border
+        )
+    } else {
+        darkColorScheme(
+            primary = accent,
+            onPrimary = onAccent,
+            background = eviColors.background,
+            onBackground = eviColors.textPrimary,
+            surface = eviColors.surface,
+            onSurface = eviColors.textPrimary,
+            surfaceVariant = eviColors.surfaceElevated,
+            onSurfaceVariant = eviColors.textSecondary,
+            outline = eviColors.border
+        )
+    }
 
     CompositionLocalProvider(LocalEviColors provides eviColors) {
         MaterialTheme(

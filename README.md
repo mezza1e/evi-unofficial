@@ -37,18 +37,18 @@ Because Evi Unofficial is an unofficial client, security and transparency are pa
 
 Every release published in [GitHub Releases](../../releases) includes cryptographic SHA-256 checksums to prove the binary has not been modified or tampered with.
 
-### Latest Release: v1.0.13
-* **File**: `Evi-Unofficial-1.0.13.apk`
-* **SHA-256**: `A7DF4295313EA16AF4FF888AF6286DC568D33B310E90C5926F78E5A29A95C284`
+### Latest Release: v1.0.14
+* **File**: `Evi-Unofficial-1.0.14.apk`
+* **SHA-256**: `7BEEE62C284B3025C1506285AE3431C813FB0BFD6F7CA831BF4D88622C142191`
 
 #### Verify on Windows (PowerShell):
 ```powershell
-Get-FileHash Evi-Unofficial-1.0.13.apk -Algorithm SHA256
+Get-FileHash Evi-Unofficial-1.0.14.apk -Algorithm SHA256
 ```
 
 #### Verify on Linux / macOS:
 ```bash
-sha256sum Evi-Unofficial-1.0.13.apk
+sha256sum Evi-Unofficial-1.0.14.apk
 ```
 
 You can also submit the APK directly to [VirusTotal.com](https://www.virustotal.com) to verify that 70+ antivirus engines report 0 detections.
@@ -87,7 +87,7 @@ cd evi-mobile
 ./gradlew assembleRelease
 ```
 The compiled, signed release APK will be generated at:
-`app/build/outputs/apk/release/Evi-Unofficial-1.0.13.apk`
+`app/build/outputs/apk/release/Evi-Unofficial-1.0.14.apk`
 
 ---
 

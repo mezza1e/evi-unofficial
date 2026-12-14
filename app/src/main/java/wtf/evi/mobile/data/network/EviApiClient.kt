@@ -25,6 +25,8 @@ import wtf.evi.mobile.data.model.ArtistArtResponse
 import wtf.evi.mobile.data.model.ArtistDetailResponse
 import wtf.evi.mobile.data.model.AuthMeResponse
 import wtf.evi.mobile.data.model.EVI_BASE_URL
+import wtf.evi.mobile.data.model.FlairDef
+import wtf.evi.mobile.data.model.FlairsResponse
 import wtf.evi.mobile.data.model.FollowsResponse
 import wtf.evi.mobile.data.model.FriendActionResponse
 import wtf.evi.mobile.data.model.FriendItem
@@ -472,6 +474,7 @@ class EviApiClient(
             .url(playlistUrl)
             .header("User-Agent", EXTERNAL_BROWSER_USER_AGENT)
             .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Cookie", "SOCS=CAISNQgDEitib3FfaWRlbnRpdHlmcm9udGVuZHVpc2VydmVyXzIwMjMxMTE0LjA3X3AxGgJlbiADGgYIgJnPqwY; CONSENT=YES+cb")
             .get()
             .build()
         externalHttpClient.newCall(req).execute().use { response ->
@@ -671,6 +674,15 @@ class EviApiClient(
         val encoded = URLEncoder.encode(codeOrId.trim(), StandardCharsets.UTF_8.name()).replace("+", "%20")
         val tzOffsetMin = -(TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000)
         return getJson("/api/profile/$encoded?tz=$tzOffsetMin")
+    }
+
+    suspend fun getFlairs(userId: String): List<FlairDef> {
+        val trimmed = userId.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val encoded = URLEncoder.encode(trimmed, StandardCharsets.UTF_8.name())
+        return runCatching {
+            getJson<FlairsResponse>("/api/flairs?userIds=$encoded").users[trimmed].orEmpty()
+        }.getOrDefault(emptyList())
     }
 
     // --- Playback Telemetry & Social Activity ---

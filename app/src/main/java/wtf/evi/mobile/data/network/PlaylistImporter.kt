@@ -468,7 +468,10 @@ object YouTubePlaylistParser {
     }
 
     private fun parseLockupViewModel(obj: JsonObject): ImportedTrack? {
-        val meta = obj["lockupMetadataViewModel"]?.objOrNull() ?: return null
+        val meta = obj["metadata"]?.objOrNull()
+            ?.get("lockupMetadataViewModel")?.objOrNull()
+            ?: obj["lockupMetadataViewModel"]?.objOrNull()
+            ?: return null
         val rawTitle = meta["title"]?.objOrNull()?.get("content")?.strOrNull().orEmpty()
         if (rawTitle.isBlank()) return null
 

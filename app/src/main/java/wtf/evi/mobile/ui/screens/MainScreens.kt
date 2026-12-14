@@ -1,6 +1,10 @@
 package wtf.evi.mobile.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +32,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
@@ -46,6 +51,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -177,7 +183,14 @@ fun HomeScreen(
 
     val showMusic = selectedChip == 0 || selectedChip == 1
     val showMixes = selectedChip == 0 || selectedChip == 2
-    val showRadio = selectedChip == 0 || selectedChip == 3
+    val trendingFeed = remember(homeState.communityTrending, homeState.trendingSongs) {
+        homeState.communityTrending.ifEmpty { homeState.trendingSongs }
+    }
+    val radioFeed = remember(homeState.radioTracks, homeState.recommendations, trendingFeed) {
+        homeState.radioTracks.ifEmpty {
+            homeState.recommendations.ifEmpty { trendingFeed }
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -555,8 +568,8 @@ fun HomeScreen(
             }
         }
 
-        // Trending Songs
-        if (showRadio && homeState.trendingSongs.isNotEmpty()) {
+        // Trending Songs (Frequent community listens)
+        if ((selectedChip == 0 || selectedChip == 1) && trendingFeed.isNotEmpty()) {
             item {
                 Row(
                     modifier = Modifier
@@ -565,25 +578,75 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Trending now", style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
-                    TextButton(onClick = { onPlaySongs(homeState.trendingSongs, 0, true) }) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Trending now", style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
+                        if (homeState.communityTrending.isNotEmpty()) {
+                            Text(
+                                text = "Frequently listened by people on Evi",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                    TextButton(onClick = { onPlaySongs(trendingFeed, 0, true) }) {
                         Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Shuffle", color = colors.accent)
                     }
                 }
             }
-            itemsIndexed(homeState.trendingSongs.take(8), key = { _, s -> "tr_${s.id}" }) { idx, song ->
+            itemsIndexed(trendingFeed.take(8), key = { _, s -> "tr_${s.id}" }) { idx, song ->
                 SongRow(
                     song = song,
                     isCurrent = playbackState.currentSong?.id == song.id,
                     isPlaying = playbackState.isPlaying,
                     isLiked = likedIds.contains(song.id),
                     isDownloaded = downloadedIds.contains(song.id),
-                    onClick = { onPlaySongs(homeState.trendingSongs, idx, false) },
+                    onClick = { onPlaySongs(trendingFeed, idx, false) },
                     onToggleLike = { onToggleLike(song) },
                     onMoreClick = { onMoreSong(song) }
                 )
+            }
+        }
+
+        // Radio tab feed (Dynamic /api/next + /api/flow stations from frequent listens)
+        if (selectedChip == 3) {
+            if (radioFeed.isNotEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Endless radio", style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
+                            Text(
+                                text = "Tuned from active listeners & your history",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textSecondary
+                            )
+                        }
+                        TextButton(onClick = { onPlaySongs(radioFeed, 0, true) }) {
+                            Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Start radio", color = colors.accent)
+                        }
+                    }
+                }
+                itemsIndexed(radioFeed.take(15), key = { _, s -> "rad_${s.id}" }) { idx, song ->
+                    SongRow(
+                        song = song,
+                        isCurrent = playbackState.currentSong?.id == song.id,
+                        isPlaying = playbackState.isPlaying,
+                        isLiked = likedIds.contains(song.id),
+                        isDownloaded = downloadedIds.contains(song.id),
+                        onClick = { onPlaySongs(radioFeed, idx, false) },
+                        onToggleLike = { onToggleLike(song) },
+                        onMoreClick = { onMoreSong(song) }
+                    )
+                }
             }
         }
 
@@ -728,6 +791,13 @@ fun SearchScreen(
     downloadedIds: Set<String> = emptySet()
 ) {
     val colors = LocalEviColors.current
+    val trendingTerms = remember(trendingSongs) {
+        trendingSongs
+            .flatMap { listOf(it.artist.split(',', '&').first().trim(), it.title) }
+            .filter { it.length in 2..36 }
+            .distinctBy { it.lowercase() }
+            .take(10)
+    }
 
     Column(
         modifier = Modifier
@@ -815,7 +885,25 @@ fun SearchScreen(
                 }
 
                 if (trendingSongs.isNotEmpty()) {
-                    item { SectionHeader("Trending searches") }
+                    if (trendingTerms.isNotEmpty()) {
+                        item {
+                            SectionHeader("Trending searches")
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(trendingTerms, key = { "tsq_$it" }) { term ->
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { onSubmitSearch(term) },
+                                        label = { Text(term, color = colors.textPrimary) },
+                                        colors = FilterChipDefaults.filterChipColors(containerColor = colors.surfaceElevated)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    item { SectionHeader("Popular with listeners") }
                     itemsIndexed(trendingSongs.take(12), key = { _, s -> "st_${s.id}" }) { idx, song ->
                         SongRow(
                             song = song,
@@ -1069,13 +1157,15 @@ fun LibraryScreen(
     onOpenArtist: (Artist) -> Unit,
     onCreatePlaylist: (String) -> Unit,
     onImportPlaylistUrl: (String, (ImportProgress) -> Unit, (PlaylistImportOutcome) -> Unit) -> Unit,
+    onImportMp3Files: (List<Uri>, String, (PlaylistImportOutcome) -> Unit) -> Unit = { _, _, _ -> },
     onCancelPlaylistImport: () -> Unit = {},
     onPlaySongs: (List<Song>, Int, Boolean) -> Unit,
     onToggleLike: (Song) -> Unit,
     onMoreSong: (Song) -> Unit,
     downloadedSongs: List<Song> = emptyList(),
     downloadedIds: Set<String> = emptySet(),
-    onOpenDownloads: () -> Unit = {}
+    onOpenDownloads: () -> Unit = {},
+    onOpenFriendProfile: (FriendItem) -> Unit = {}
 ) {
     val colors = LocalEviColors.current
     var filterTab by remember { mutableIntStateOf(0) }
@@ -1130,7 +1220,7 @@ fun LibraryScreen(
             }
         }
 
-        if (user == null) {
+        if (user == null && playlists.isEmpty() && downloadedSongs.isEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1143,7 +1233,7 @@ fun LibraryScreen(
                 Text("Sign in to view your library", style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    "Liked songs, playlists, followed artists, history, and friend activity sync across Evi desktop and mobile.",
+                    "Liked songs, playlists, followed artists, history, and friend activity sync across Evi desktop and mobile. You can also import MP3 files using the download icon above.",
                     color = colors.textSecondary,
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -1156,9 +1246,7 @@ fun LibraryScreen(
                     Text("Sign in with Discord", fontWeight = FontWeight.SemiBold)
                 }
             }
-            return
-        }
-
+        } else {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(top = 8.dp, bottom = bottomPadding + 16.dp)
@@ -1393,48 +1481,88 @@ fun LibraryScreen(
                             }
                         }
                     } else {
+                        val onlineGreen = Color(0xFF22C55E)
+                        val idleAmber = Color(0xFFF59E0B)
                         items(friends, key = { "fr_${it.resolvedId}" }) { friend ->
                             val friendSong = friend.resolvedSong
+                            val statusColor = when {
+                                friend.isOffline -> colors.textMuted
+                                friend.resolvedStatus == "idle" || friend.resolvedStatus == "away" -> idleAmber
+                                else -> onlineGreen
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable(enabled = friendSong != null) {
-                                        friendSong?.let { onPlaySongs(listOf(it), 0, false) }
-                                    }
+                                    .clickable { onOpenFriendProfile(friend) }
                                     .padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                ArtworkImage(
-                                    url = friendSong?.resolvedCoverUrl(128) ?: friend.resolvedAvatarUrl(),
-                                    contentDescription = friend.resolvedDisplayName,
-                                    modifier = Modifier.size(48.dp),
-                                    shape = RoundedCornerShape(8.dp),
-                                    fallbackIcon = Icons.Rounded.Person
-                                )
+                                Box(modifier = Modifier.size(48.dp)) {
+                                    ArtworkImage(
+                                        url = friend.resolvedAvatarUrl(),
+                                        contentDescription = friend.resolvedDisplayName,
+                                        modifier = Modifier.fillMaxSize(),
+                                        shape = CircleShape,
+                                        fallbackIcon = Icons.Rounded.Person
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(12.dp)
+                                            .align(Alignment.BottomEnd)
+                                            .clip(CircleShape)
+                                            .background(statusColor)
+                                            .border(2.dp, colors.background, CircleShape)
+                                    )
+                                }
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = friend.resolvedDisplayName,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = colors.textPrimary
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = friend.resolvedDisplayName,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = when {
+                                                friend.isOffline -> "Offline"
+                                                friend.resolvedStatus == "idle" || friend.resolvedStatus == "away" -> "Idle"
+                                                else -> "Online"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = statusColor
+                                        )
+                                    }
                                     Text(
                                         text = when {
                                             friend.isOffline -> "Offline"
                                             friendSong != null -> "${friendSong.title} • ${friendSong.artist}"
-                                            else -> friend.resolvedStatus.replaceFirstChar { it.uppercase() }
+                                            else -> "Online"
                                         },
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = if (friend.isListeningNow) colors.accent else colors.textSecondary,
+                                        color = if (!friend.isOffline) statusColor else colors.textSecondary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                }
+                                if (!friend.isOffline && friendSong != null) {
+                                    IconButton(onClick = { onPlaySongs(listOf(friendSong), 0, false) }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = "Listen to ${friendSong.title}",
+                                            tint = onlineGreen
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+        }
         }
     }
 
@@ -1468,9 +1596,28 @@ fun LibraryScreen(
 
     if (showImportDialog) {
         var url by remember { mutableStateOf("") }
+        var mp3PlaylistName by remember { mutableStateOf("Imported MP3s") }
         var importing by remember { mutableStateOf(false) }
         var importProgressFraction by remember { mutableStateOf<Float?>(null) }
         var importedPlaylist by remember { mutableStateOf<Playlist?>(null) }
+
+        val mp3PickerLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.OpenMultipleDocuments()
+        ) { selectedUris ->
+            if (selectedUris.isNotEmpty()) {
+                importing = true
+                importedPlaylist = null
+                importProgressFraction = null
+                importFeedback = "Importing ${selectedUris.size} MP3 file(s)..."
+                onImportMp3Files(selectedUris, mp3PlaylistName) { outcome ->
+                    importing = false
+                    importProgressFraction = null
+                    importFeedback = outcome.message
+                    importedPlaylist = outcome.playlist
+                }
+            }
+        }
+
         AlertDialog(
             onDismissRequest = {
                 if (!importing) {
@@ -1480,15 +1627,15 @@ fun LibraryScreen(
                 }
             },
             containerColor = colors.surfaceElevated,
-            title = { Text("Import playlist", color = colors.textPrimary) },
+            title = { Text("Import playlist or MP3", color = colors.textPrimary) },
             text = {
                 Column {
                     Text(
-                        "Paste a Spotify, YouTube, YouTube Music, SoundCloud, Apple Music, or Deezer playlist, album, or track link.",
+                        "Paste a Spotify, YouTube, YouTube Music, SoundCloud, Apple Music, or Deezer link:",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textSecondary
                     )
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
                     OutlinedTextField(
                         value = url,
                         onValueChange = {
@@ -1497,8 +1644,45 @@ fun LibraryScreen(
                         },
                         enabled = !importing,
                         placeholder = { Text("https://youtube.com/playlist?list=... or Spotify / SoundCloud") },
-                        singleLine = true
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
+
+                    HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 14.dp))
+
+                    Text(
+                        "Or import MP3 files directly (plays count toward your stats):",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = mp3PlaylistName,
+                        onValueChange = { mp3PlaylistName = it },
+                        enabled = !importing,
+                        label = { Text("Playlist name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        enabled = !importing,
+                        onClick = {
+                            mp3PickerLauncher.launch(arrayOf("audio/mpeg", "audio/mp3", "audio/*"))
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AudioFile,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Select MP3 files from device", color = colors.accent)
+                    }
+
                     if (importing) {
                         Spacer(modifier = Modifier.height(10.dp))
                         val progress = importProgressFraction

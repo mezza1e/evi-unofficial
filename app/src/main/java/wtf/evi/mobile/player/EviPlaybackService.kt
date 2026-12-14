@@ -755,6 +755,7 @@ class EviPlaybackService : MediaSessionService() {
 
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
                 lastSongFractionRef?.let { repeatedSong ->
+                    container.recordSongPlay(repeatedSong)
                     serviceScope.launch { container.apiClient.recordListened(repeatedSong, 1.0) }
                 }
                 lastSongPositionMs = 0L
@@ -790,6 +791,7 @@ class EviPlaybackService : MediaSessionService() {
 
             if (song != null && song.id != lastReportedSongId) {
                 lastReportedSongId = song.id
+                container.recordSongPlay(song)
                 serviceScope.launch {
                     container.apiClient.recordPlayed(song)
                     if (container.currentUser.value != null) {

@@ -67,9 +67,16 @@ object MediaItemMapper {
             metadataBuilder.setArtworkUri(Uri.parse(artUrl))
         }
 
-        val isLocal = localAudioFile != null && localAudioFile.exists() && localAudioFile.length() > 1024L
+        val directLocalFile = when {
+            localAudioFile != null && localAudioFile.exists() && localAudioFile.length() > 1024L -> localAudioFile
+            song.url.startsWith("file://") -> Uri.parse(song.url).path?.let(::File)?.takeIf {
+                it.exists() && it.length() > 1024L
+            }
+            else -> null
+        }
+        val isLocal = directLocalFile != null
         val finalUri = if (isLocal) {
-            Uri.fromFile(localAudioFile)
+            Uri.fromFile(directLocalFile)
         } else {
             Uri.parse(song.resolvedStreamUrl(quality))
         }

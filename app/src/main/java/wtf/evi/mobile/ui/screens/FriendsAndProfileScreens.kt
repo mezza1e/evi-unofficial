@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,21 +28,47 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CalendarToday
+import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Diamond
+import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.RocketLaunch
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.WorkspacePremium
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -49,6 +77,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -62,6 +91,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -72,6 +102,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import wtf.evi.mobile.data.model.Artist
 import wtf.evi.mobile.data.model.EVI_BASE_URL
+import wtf.evi.mobile.data.model.FlairDef
 import wtf.evi.mobile.data.model.FriendActionResponse
 import wtf.evi.mobile.data.model.FriendItem
 import wtf.evi.mobile.data.model.FriendRequest
@@ -575,8 +606,8 @@ private fun FriendActivityCard(
     val statusText = when {
         friend.isOffline -> "Offline"
         currentSong != null && friend.nowPlaying?.playing == false -> "Paused"
-        currentSong != null -> "Listening"
-        friend.resolvedStatus == "idle" -> "Idle"
+        currentSong != null -> "Online • Listening"
+        friend.resolvedStatus == "idle" || friend.resolvedStatus == "away" -> "Idle"
         else -> "Online"
     }
 
@@ -619,11 +650,11 @@ private fun FriendActivityCard(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = statusText,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = when {
-                        friend.isListeningNow -> colors.accent
-                        !friend.isOffline -> Color(0xFF22C55E)
-                        else -> colors.textMuted
+                        friend.isOffline -> colors.textMuted
+                        friend.resolvedStatus == "idle" || friend.resolvedStatus == "away" -> Color(0xFFF59E0B)
+                        else -> Color(0xFF22C55E)
                     }
                 )
             }
@@ -679,6 +710,203 @@ private fun FriendActivityCard(
     }
 }
 
+data class EviBadgeUi(
+    val id: String,
+    val title: String,
+    val description: String,
+    val category: String,
+    val icon: ImageVector,
+    val tint: Color
+)
+
+private object EviBadgeRegistry {
+    private fun iconForKey(key: String): ImageVector = when (key.lowercase()) {
+        "headphones" -> Icons.Rounded.Headphones
+        "flame" -> Icons.Rounded.LocalFireDepartment
+        "trophy", "laurel" -> Icons.Rounded.EmojiEvents
+        "diamond" -> Icons.Rounded.Diamond
+        "star", "sparkle" -> Icons.Rounded.Star
+        "compass" -> Icons.Rounded.Explore
+        "rocket" -> Icons.Rounded.RocketLaunch
+        "globe", "saturn" -> Icons.Rounded.Public
+        "target", "infinity" -> Icons.Rounded.Bolt
+        "playlist", "library" -> Icons.Rounded.LibraryMusic
+        "medal" -> Icons.Rounded.WorkspacePremium
+        "heart", "fan" -> Icons.Rounded.Favorite
+        "bolt" -> Icons.Rounded.Bolt
+        "users" -> Icons.Rounded.Group
+        "share" -> Icons.Rounded.Share
+        "jam", "radio" -> Icons.Rounded.Radio
+        "eye" -> Icons.Rounded.Visibility
+        "ticket", "spotlight", "mic" -> Icons.Rounded.Mic
+        "chart" -> Icons.Rounded.GraphicEq
+        "clock" -> Icons.Rounded.Schedule
+        "record" -> Icons.Rounded.Album
+        "wave" -> Icons.Rounded.GraphicEq
+        "repeat" -> Icons.Rounded.Repeat
+        "repeatone" -> Icons.Rounded.RepeatOne
+        "calendar" -> Icons.Rounded.CalendarToday
+        "megaphone" -> Icons.Rounded.Campaign
+        "code", "dev" -> Icons.Rounded.Code
+        "shield", "staff", "mod", "admin" -> Icons.Rounded.Shield
+        "verified" -> Icons.Rounded.Verified
+        else -> Icons.Rounded.WorkspacePremium
+    }
+
+    private fun colorForFlair(name: String): Color = when (name.lowercase()) {
+        "sky", "blue" -> Color(0xFF38BDF8)
+        "amber", "gold", "yellow" -> Color(0xFFFBBF24)
+        "rose", "pink" -> Color(0xFFF472B6)
+        "violet", "purple" -> Color(0xFFA78BFA)
+        "emerald", "green" -> Color(0xFF34D399)
+        "red", "orange" -> Color(0xFFFB7185)
+        else -> Color(0xFF60A5FA)
+    }
+
+    private val badgesById: Map<String, EviBadgeUi> = buildMap {
+        fun add(id: String, name: String, desc: String, group: String, iconKey: String, hex: Long) {
+            put(id, EviBadgeUi(id, name, desc, group, iconForKey(iconKey), Color(hex)))
+        }
+        add("listener.10", "First Spin", "Played 10 songs", "Listener", "headphones", 0xFF8AA1FF)
+        add("listener.100", "Regular", "Played 100 songs", "Listener", "headphones", 0xFF7C8CFF)
+        add("listener.1000", "Devoted", "Played 1,000 songs", "Listener", "flame", 0xFFFF8A5B)
+        add("listener.10000", "Evi Legend", "Played 10,000 songs", "Listener", "trophy", 0xFFFFD66B)
+        add("listener.50000", "Immortal", "Played 50,000 songs", "Listener", "diamond", 0xFFB388FF)
+        add("listener.100000", "Eternal", "Played 100,000 songs. Genuinely unreal.", "Listener", "star", 0xFFFFE7A0)
+
+        add("explorer.50", "Explorer", "Heard 50 different songs", "Explorer", "compass", 0xFF7FD0C4)
+        add("explorer.250", "Voyager", "Heard 250 different songs", "Explorer", "rocket", 0xFF46C2B3)
+        add("explorer.1000", "Cartographer", "Heard 1,000 different songs", "Explorer", "globe", 0xFF1AA899)
+        add("explorer.5000", "Omnivore", "Heard 5,000 different songs. No genre is safe.", "Explorer", "target", 0xFF0E8F82)
+
+        add("curator.1", "Curator", "Made your first playlist", "Curator", "playlist", 0xFF9EEBC1)
+        add("curator.5", "Selector", "Made 5 playlists", "Curator", "playlist", 0xFF56D9A4)
+        add("curator.25", "Archivist", "Made 25 playlists", "Curator", "library", 0xFF22C08A)
+        add("curator.50", "Maestro", "Made 50 playlists", "Curator", "medal", 0xFF13A574)
+        add("curator.100", "Grandmaster", "Made 100 playlists. A library unto yourself.", "Curator", "star", 0xFF0A8F63)
+
+        add("tastemaker.10", "Tastemaker", "Liked 10 songs", "Tastemaker", "heart", 0xFFFF7FAA)
+        add("tastemaker.100", "Connoisseur", "Liked 100 songs", "Tastemaker", "sparkle", 0xFFFF5D92)
+        add("tastemaker.500", "Devotee", "Liked 500 songs", "Tastemaker", "diamond", 0xFFFF3D82)
+        add("tastemaker.1000", "Obsessed", "Liked 1,000 songs. Pure devotion.", "Tastemaker", "bolt", 0xFFFF2D76)
+
+        add("social.first-friend", "Friend Made", "Added your first friend", "Social", "users", 0xFF8EC8FF)
+        add("social.friends.10", "Connected", "Made 10 friends", "Social", "users", 0xFF6BB6FF)
+        add("social.friends.50", "Socialite", "Made 50 friends", "Social", "users", 0xFF4AA0FF)
+        add("social.first-share", "Sharer", "Shared a song", "Social", "share", 0xFFA8A0FF)
+        add("social.shares.25", "Evangelist", "Shared 25 songs", "Social", "share", 0xFF8C80FF)
+        add("social.jam-host", "Session Host", "Hosted Listen Together", "Social", "jam", 0xFFFFB37C)
+
+        listOf(
+            Triple(10, "First Crowd", 0xFF8ED8CF),
+            Triple(100, "Full House", 0xFF53C4A2),
+            Triple(500, "Sold Out", 0xFF59BBFF),
+            Triple(1000, "On the Bill", 0xFF889BFF),
+            Triple(5000, "Headliner", 0xFFCE90FF),
+            Triple(10000, "Main Stage", 0xFFFF917B),
+            Triple(50000, "Arena Tour", 0xFFEE77A9),
+            Triple(100000, "World Tour", 0xFFFFCC68),
+            Triple(1000000, "Hall of Fame", 0xFFFFE19E)
+        ).forEach { (n, name, hex) ->
+            add("audience.$n", name, "Reached $n BioLink views", "Audience", "trophy", hex)
+        }
+
+        listOf(
+            Triple(1, "Soundcheck", 0xFF9EC1FB),
+            Triple(10, "Long Play", 0xFF95DBB7),
+            Triple(24, "Around the Clock", 0xFF7FC8FC),
+            Triple(100, "Heavy Rotation", 0xFFF7A363),
+            Triple(500, "Airwave Rider", 0xFFBB90FA),
+            Triple(1000, "Gold Record", 0xFFF3C15F),
+            Triple(5000, "Platinum Record", 0xFFA7DCEA),
+            Triple(10000, "Endless Play", 0xFFE4B7FF)
+        ).forEach { (n, name, hex) ->
+            add("airtime.$n", name, "Listened for $n ${if (n == 1) "hour" else "hours"} on Evi", "Airtime", "headphones", hex)
+        }
+
+        listOf(
+            Triple(1, "First Fan Club", 0xFF82C6FC),
+            Triple(10, "Front Row", 0xFF85DFBD),
+            Triple(50, "Backstage Pass", 0xFFE59DCB),
+            Triple(100, "Talent Scout", 0xFFF2A14E),
+            Triple(500, "Festival Booker", 0xFFFFCF81)
+        ).forEach { (n, name, hex) ->
+            add("fan.$n", name, "Followed $n ${if (n == 1) "artist" else "artists"}", "Fan", "fan", hex)
+        }
+
+        listOf(
+            Triple(5, "One More Time", 0xFF8FCBFB),
+            Triple(25, "On Repeat", 0xFFCC9AF6),
+            Triple(100, "Personal Anthem", 0xFFFF9490),
+            Triple(500, "Worn Grooves", 0xFFFFC591),
+            Triple(1000, "Forever Track", 0xFFFFDA79)
+        ).forEach { (n, name, hex) ->
+            add("encore.$n", name, "Chose the same song $n times, excluding autoplay", "Encore", "repeatone", hex)
+        }
+
+        listOf(
+            Triple(30, "Regular Guest", 0xFF96D6BF),
+            Triple(180, "Season Pass", 0xFFE0AEEF),
+            Triple(365, "First Anniversary", 0xFFFEA868),
+            Triple(730, "Resident", 0xFFFFCF68)
+        ).forEach { (n, name, hex) ->
+            add("member.$n", name, "Been on Evi for $n days", "Membership", "calendar", hex)
+        }
+
+        listOf(
+            Triple(100, "On Air", 0xFFFC996D),
+            Triple(500, "Radio Host", 0xFFFF8AA5),
+            Triple(1000, "Syndicated", 0xFFFACA67)
+        ).forEach { (n, name, hex) ->
+            add("broadcast.$n", name, "Sent $n song shares", "Broadcast", "megaphone", hex)
+        }
+    }
+
+    fun badgeForId(id: String): EviBadgeUi {
+        badgesById[id]?.let { return it }
+        val pretty = id.replace('.', ' ').replace('-', ' ')
+            .split(' ')
+            .filter { it.isNotBlank() }
+            .joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } }
+            .ifBlank { "Evi Badge" }
+        return EviBadgeUi(
+            id = id,
+            title = pretty,
+            description = "Earned milestone badge ($id) on Evi.",
+            category = "Achievement",
+            icon = Icons.Rounded.WorkspacePremium,
+            tint = Color(0xFF94A3B8)
+        )
+    }
+
+    fun flairToUi(flair: FlairDef): EviBadgeUi = EviBadgeUi(
+        id = "flair_${flair.id}",
+        title = flair.label.ifBlank { flair.id.replaceFirstChar { it.uppercase() } },
+        description = flair.desc.ifBlank { "Special profile flair granted on Evi." },
+        category = "Flair",
+        icon = iconForKey(flair.icon.ifBlank { flair.id }),
+        tint = colorForFlair(flair.color)
+    )
+
+    fun fallbackFlairToUi(flairId: String): EviBadgeUi = when (flairId.lowercase()) {
+        "early" -> EviBadgeUi("flair_early", "Early Access", "Joined during the early-access period.", "Flair", Icons.Rounded.RocketLaunch, Color(0xFF38BDF8))
+        "dev" -> EviBadgeUi("flair_dev", "Developer", "Core Evi developer and contributor.", "Flair", Icons.Rounded.Code, Color(0xFFA78BFA))
+        "owner" -> EviBadgeUi("flair_owner", "Owner", "Creator and owner of Evi.", "Flair", Icons.Rounded.Verified, Color(0xFFFBBF24))
+        "admin", "staff", "mod" -> EviBadgeUi("flair_$flairId", flairId.replaceFirstChar { it.uppercase() }, "Official Evi team member.", "Flair", Icons.Rounded.Shield, Color(0xFF34D399))
+        else -> EviBadgeUi("flair_$flairId", flairId.replaceFirstChar { it.uppercase() }, "Special profile flair granted on Evi.", "Flair", Icons.Rounded.Verified, Color(0xFF60A5FA))
+    }
+
+    val premiumBadge = EviBadgeUi(
+        id = "premium",
+        title = "Evi Premium",
+        description = "Supports Evi and unlocks expanded profile customization (up to 20 featured badges).",
+        category = "Membership",
+        icon = Icons.Rounded.Star,
+        tint = Color(0xFFFBBF24)
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ProfileScreen(
     isOwnTab: Boolean,
@@ -694,6 +922,7 @@ fun ProfileScreen(
     onOpenSettings: () -> Unit = {},
     onLoadOwnProfile: (suspend (User) -> Result<ProfileResponse>)? = null,
     onLoadProfile: suspend (String) -> Result<ProfileResponse>,
+    onLoadFlairs: suspend (String) -> List<FlairDef> = { emptyList() },
     onFriendAction: suspend (String, String) -> FriendActionResponse,
     onPlaySongs: (List<Song>, Int, Boolean) -> Unit,
     onToggleLike: (Song) -> Unit,
@@ -708,7 +937,10 @@ fun ProfileScreen(
     val clipboard = LocalClipboardManager.current
 
     var loading by remember(isOwnTab, codeOrId, currentUser?.id) { mutableStateOf(true) }
+    var refreshing by remember(isOwnTab, codeOrId, currentUser?.id) { mutableStateOf(false) }
     var profile by remember(isOwnTab, codeOrId, currentUser?.id) { mutableStateOf<ProfileResponse?>(null) }
+    var flairs by remember(isOwnTab, codeOrId, currentUser?.id) { mutableStateOf<List<FlairDef>>(emptyList()) }
+    var selectedBadge by remember { mutableStateOf<EviBadgeUi?>(null) }
     var error by remember(isOwnTab, codeOrId, currentUser?.id) { mutableStateOf<String?>(null) }
     var showAllTopSongs by remember(isOwnTab, codeOrId) { mutableStateOf(false) }
     var actionBusy by remember { mutableStateOf(false) }
@@ -717,24 +949,30 @@ fun ProfileScreen(
     LaunchedEffect(isOwnTab, codeOrId, currentUser?.id, reloadNonce) {
         if (isOwnTab && currentUser == null) {
             loading = false
+            refreshing = false
             profile = null
+            flairs = emptyList()
             error = null
             return@LaunchedEffect
         }
-        loading = profile == null
+        if (profile == null) loading = true else refreshing = true
         error = null
         val result = if (isOwnTab && currentUser != null && onLoadOwnProfile != null) {
             onLoadOwnProfile(currentUser)
         } else {
             onLoadProfile(codeOrId)
         }
-        result.onSuccess {
-            profile = it
+        result.onSuccess { loaded ->
+            profile = loaded
             error = null
+            if (loaded.user.id.isNotBlank()) {
+                flairs = runCatching { onLoadFlairs(loaded.user.id) }.getOrDefault(emptyList())
+            }
         }.onFailure {
             error = it.message ?: "Couldn't load profile"
         }
         loading = false
+        refreshing = false
     }
 
     Column(
@@ -848,6 +1086,41 @@ fun ProfileScreen(
         val topArtists = data.taste?.artists.orEmpty()
         val nowPlayingSong = data.nowPlaying?.song?.takeIf { it.id.isNotBlank() }?.toSong()
 
+        val earnedBadges = remember(data.badges.earned, data.prefs.featuredBadges, data.user.premium) {
+            val earnedSet = data.badges.earned.toSet()
+            val limit = if (data.user.premium) 20 else 5
+            val featured = data.prefs.featuredBadges
+                .filter { it in earnedSet }
+                .map { EviBadgeRegistry.badgeForId(it) }
+            val ordered = if (featured.isNotEmpty()) {
+                featured
+            } else {
+                data.badges.earned.map { EviBadgeRegistry.badgeForId(it) }
+            }
+            ordered.take(limit)
+        }
+
+        val flairBadges = remember(flairs, data.user.flairs, data.user.premium) {
+            buildList {
+                if (flairs.isNotEmpty()) {
+                    flairs.sortedBy { it.sortOrder }.forEach { add(EviBadgeRegistry.flairToUi(it)) }
+                } else {
+                    data.user.flairs.forEach { add(EviBadgeRegistry.fallbackFlairToUi(it)) }
+                }
+                if (data.user.premium) {
+                    add(EviBadgeRegistry.premiumBadge)
+                }
+            }.distinctBy { it.id }
+        }
+
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = {
+                refreshing = true
+                reloadNonce++
+            },
+            modifier = Modifier.fillMaxSize()
+        ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = bottomPadding + 24.dp)
@@ -961,6 +1234,49 @@ fun ProfileScreen(
                             color = colors.textSecondary,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
                         )
+                    }
+
+                    val allProfileBadges = remember(flairBadges, earnedBadges) {
+                        (flairBadges + earnedBadges).distinctBy { it.id }
+                    }
+                    if (allProfileBadges.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                        ) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                allProfileBadges.forEach { badge ->
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(18.dp))
+                                            .background(badge.tint.copy(alpha = 0.14f))
+                                            .border(1.dp, badge.tint.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                                            .clickable { selectedBadge = badge }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = badge.icon,
+                                            contentDescription = badge.title,
+                                            tint = badge.tint,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text(
+                                            text = badge.title,
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // Action row: Play top songs + Friendship actions
@@ -1523,6 +1839,49 @@ fun ProfileScreen(
                 }
             }
         }
+        }
+    }
+
+    selectedBadge?.let { badge ->
+        AlertDialog(
+            onDismissRequest = { selectedBadge = null },
+            containerColor = colors.surfaceElevated,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(badge.tint.copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = badge.icon,
+                            contentDescription = null,
+                            tint = badge.tint,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column {
+                        Text(badge.title, color = colors.textPrimary, style = MaterialTheme.typography.titleMedium)
+                        Text(badge.category, color = badge.tint, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            },
+            text = {
+                Text(
+                    text = badge.description,
+                    color = colors.textSecondary,
+                    style = MaterialTheme.typography.bodyLarge
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { selectedBadge = null }) {
+                    Text("Close", color = colors.accent)
+                }
+            }
+        )
     }
 }
 

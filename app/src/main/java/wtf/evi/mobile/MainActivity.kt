@@ -49,8 +49,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -59,6 +61,7 @@ import wtf.evi.mobile.data.model.Mix
 import wtf.evi.mobile.data.model.Playlist
 import wtf.evi.mobile.data.model.Song
 import wtf.evi.mobile.data.model.WeeklyPlaylist
+import wtf.evi.mobile.data.store.LocalTracksStore
 import wtf.evi.mobile.player.EviPlaybackService
 import wtf.evi.mobile.player.PlaybackController
 import wtf.evi.mobile.ui.EviViewModel
@@ -236,7 +239,11 @@ private fun EviRootApp(
     }
 
     fun playWithAuthCheck(songs: List<Song>, index: Int, shuffle: Boolean) {
-        if (container.currentUser.value == null && !container.cookieJar.hasSession.value) {
+        val target = songs.getOrNull(index)
+        val isLocallyPlayable = target != null && (
+            LocalTracksStore.isLocalSong(target) || downloadedSongIds.contains(target.id)
+        )
+        if (!isLocallyPlayable && container.currentUser.value == null && !container.cookieJar.hasSession.value) {
             pendingPlayAction = { playbackController.playQueue(songs, index, shuffle) }
             showAuthSheet = true
             return
@@ -245,6 +252,16 @@ private fun EviRootApp(
     }
 
     val currentCover = playbackState.currentSong?.resolvedCoverUrl(256)
+    val rootView = LocalView.current
+    DisposableEffect(rootView, settings.theme.isLight) {
+        val window = (context as? ComponentActivity)?.window
+        if (window != null) {
+            val ctrl = WindowCompat.getInsetsController(window, rootView)
+            ctrl.isAppearanceLightStatusBars = settings.theme.isLight
+            ctrl.isAppearanceLightNavigationBars = settings.theme.isLight
+        }
+        onDispose { }
+    }
 
     EviTheme(settings = settings, currentCoverUrl = currentCover) {
         val colors = LocalEviColors.current
@@ -508,6 +525,7 @@ private fun EviRootApp(
                                 onOpenSignIn = { showAuthSheet = true },
                                 onOpenSettings = { backStack.add(DetailRoute.SettingsRoute) },
                                 onLoadProfile = vm::loadProfile,
+                                onLoadFlairs = vm::loadFlairs,
                                 onFriendAction = { action, target -> container.sendFriendAction(action, target) },
                                 onPlaySongs = ::playWithAuthCheck,
                                 onToggleLike = { container.toggleLike(it) },
@@ -575,7 +593,9 @@ private fun EviRootApp(
                         1 -> SearchScreen(
                             searchState = searchState,
                             recentSearches = settings.recentSearches,
-                            trendingSongs = homeState.trendingSongs,
+                            trendingSongs = homeState.trendingSearchSongs.ifEmpty {
+                                homeState.communityTrending.ifEmpty { homeState.trendingSongs }
+                            },
                             likedIds = likedIds,
                             playbackState = playbackState,
                             bottomPadding = contentBottomPadding,
@@ -622,13 +642,17 @@ private fun EviRootApp(
                             onOpenArtist = { art -> backStack.add(DetailRoute.ArtistRoute(art.id, art.name)) },
                             onCreatePlaylist = { name -> scope.launch { container.createPlaylist(name) } },
                             onImportPlaylistUrl = vm::importPlaylistUrl,
+                            onImportMp3Files = vm::importMp3Files,
                             onCancelPlaylistImport = vm::cancelPlaylistImport,
                             onPlaySongs = ::playWithAuthCheck,
                             onToggleLike = { container.toggleLike(it) },
                             onMoreSong = { songForOptions = it },
                             downloadedSongs = downloadedSongs,
                             downloadedIds = downloadedSongIds,
-                            onOpenDownloads = { backStack.add(DetailRoute.DownloadedSongsRoute) }
+                            onOpenDownloads = { backStack.add(DetailRoute.DownloadedSongsRoute) },
+                            onOpenFriendProfile = { fr ->
+                                backStack.add(DetailRoute.UserProfileRoute(fr.resolvedCode, fr.resolvedDisplayName))
+                            }
                         )
                         4 -> ProfileScreen(
                             isOwnTab = true,
@@ -643,6 +667,7 @@ private fun EviRootApp(
                             onOpenSettings = { backStack.add(DetailRoute.SettingsRoute) },
                             onLoadOwnProfile = vm::loadOwnProfile,
                             onLoadProfile = vm::loadProfile,
+                            onLoadFlairs = vm::loadFlairs,
                             onFriendAction = { action, target -> container.sendFriendAction(action, target) },
                             onPlaySongs = ::playWithAuthCheck,
                             onToggleLike = { container.toggleLike(it) },

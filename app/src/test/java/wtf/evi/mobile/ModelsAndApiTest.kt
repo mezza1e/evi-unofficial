@@ -4,8 +4,10 @@ import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import wtf.evi.mobile.data.model.AppTheme
 import wtf.evi.mobile.data.model.AudioQuality
 import wtf.evi.mobile.data.model.BecauseYouListenedShelf
+import wtf.evi.mobile.data.model.FlairsResponse
 import wtf.evi.mobile.data.model.FriendsResponse
 import wtf.evi.mobile.data.model.LyricsResponse
 import wtf.evi.mobile.data.model.Mix
@@ -182,5 +184,41 @@ class ModelsAndApiTest {
         assertTrue(mix.resolvedSubtitle().contains("The Weeknd, Daft Punk"))
         val shelf = BecauseYouListenedShelf(seed = Song(id = "s1", title = "Starboy"))
         assertEquals("Starboy", shelf.seed.title)
+    }
+
+    @Test
+    fun lightThemeLocalCoverUrlAndBadgesDeserializeCleanly() {
+        assertTrue(AppTheme.LIGHT.isLight)
+        assertEquals("Light", AppTheme.LIGHT.label)
+
+        val localSong = Song(
+            id = "local_mp3_deadbeef",
+            title = "My Demo",
+            artist = "Local MP3",
+            coverUrl = "file:///data/user/0/wtf.evi.mobile/files/imported_mp3s/local_mp3_deadbeef.jpg",
+            url = "file:///data/user/0/wtf.evi.mobile/files/imported_mp3s/local_mp3_deadbeef.mp3"
+        )
+        assertEquals(
+            "file:///data/user/0/wtf.evi.mobile/files/imported_mp3s/local_mp3_deadbeef.jpg",
+            localSong.resolvedCoverUrl(512)
+        )
+
+        val profileWithBadgesJson = """
+            {
+              "user": {"id":"u1","username":"alex","displayName":"Alex","code":"ALEX-99","premium":true,"flairs":["early"]},
+              "prefs": {"bio":"Night listener","featuredBadges":["listener.100","airtime.10"]},
+              "badges": {"earned":["listener.10","listener.100","airtime.10"]},
+              "stats": {"friends":1,"following":2,"uniqueTracks":50}
+            }
+        """.trimIndent()
+        val profile = json.decodeFromString<ProfileResponse>(profileWithBadgesJson)
+        assertTrue(profile.user.premium)
+        assertEquals(listOf("early"), profile.user.flairs)
+        assertEquals(listOf("listener.10", "listener.100", "airtime.10"), profile.badges.earned)
+        assertEquals(listOf("listener.100", "airtime.10"), profile.prefs.featuredBadges)
+
+        val flairsJson = """{"users":{"u1":[{"id":"early","label":"Early Access","desc":"Joined during the early-access period.","icon":"rocket","color":"sky"}]}}"""
+        val flairs = json.decodeFromString<FlairsResponse>(flairsJson)
+        assertEquals("Early Access", flairs.users["u1"]?.firstOrNull()?.label)
     }
 }

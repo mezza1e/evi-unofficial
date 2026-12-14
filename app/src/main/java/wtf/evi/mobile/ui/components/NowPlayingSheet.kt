@@ -155,15 +155,16 @@ fun NowPlayingDialog(
         )
     ) {
         val view = LocalView.current
-        DisposableEffect(view) {
+        DisposableEffect(view, settings.theme.isLight) {
             val window = (view.parent as? DialogWindowProvider)?.window
                 ?: (context as? ComponentActivity)?.window
             if (window != null) {
                 WindowCompat.setDecorFitsSystemWindows(window, false)
                 val insetsController = WindowCompat.getInsetsController(window, window.decorView)
                 // Keep 3-button system navigation bar (Back, Home, Recents) permanently visible
-                // matching Home, Library, Search, and Charts with zero twitching or layout shift
-                insetsController.isAppearanceLightNavigationBars = false
+                // matching Home, Library, Search, and Friends with zero twitching or layout shift
+                insetsController.isAppearanceLightStatusBars = settings.theme.isLight
+                insetsController.isAppearanceLightNavigationBars = settings.theme.isLight
                 insetsController.show(WindowInsetsCompat.Type.navigationBars())
             }
             onDispose { }
