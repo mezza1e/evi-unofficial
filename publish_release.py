@@ -7,9 +7,9 @@ import sys
 
 owner = "mezza1e"
 repo = "evi-unofficial"
-tag_name = "v1.0.14"
-release_title = "Evi Unofficial v1.0.14"
-apk_name = "Evi-Unofficial-1.0.14.apk"
+tag_name = "v1.0.15"
+release_title = "Evi Unofficial v1.0.15"
+apk_name = "Evi-Unofficial-1.0.15.apk"
 apk_path = os.path.join(os.path.dirname(__file__), apk_name)
 
 if not os.path.exists(apk_path):
@@ -47,20 +47,24 @@ headers = {
 }
 
 # 3. Prepare Release Description
-release_body = f"""## 🎵 Evi Unofficial v1.0.14
+release_body = f"""## 🎵 Evi Unofficial v1.0.15
 
-Adds Light Mode, direct MP3 importing with play-count tracking, unlisted YouTube playlist parsing fix, dynamic community-driven Trending Now/Radio/Trending Searches, green online status in Library Friends, clickable Profile Badges with descriptions, and pull-to-refresh on Profiles.
+Upgrades external playlist matching reliability and track coverage, unifies remote Evi playlists with same-named local MP3 supplements (`yt-dlp` / device MP3s), and polishes signed-in UI layout, spacing, and visual clarity across Profile, Friends, Library, Playlist Detail, MiniPlayer, and Settings.
 
 ### ✨ What's New:
-- 🔥 **Community-Driven Trending Now, Radio, & Trending Searches (`EviViewModel.kt`, `MainScreens.kt`)**: **Trending now** and **Trending searches** now aggregate frequent listens across Evi listeners and recommendations instead of repeating static upstream catalog tracks, while the Home **Radio** filter builds fresh dynamic queues via `/api/next` and `/api/flow`.
-- 📺 **Unlisted YouTube Playlist Import Fix (`PlaylistImporter.kt`, `EviApiClient.kt`)**: Fixed `YouTubePlaylistParser` to read modern `lockupViewModel.metadata.lockupMetadataViewModel` payloads (such as unlisted playlists like `PLP2JfWD0AyZI`) and added Google public consent cookies on fallback requests.
-- 🎵 **Direct MP3 File Import (`LocalTracksStore.kt`, `MainScreens.kt`, `EviPlaybackService.kt`)**: Added **Select MP3 files from device** directly inside the Library Import dialog, extracting ID3 metadata and cover art, saving persistently into local playlists, and counting plays toward listening stats and history.
-- ☀️ **Light Mode Theme (`Models.kt`, `EviTheme.kt`, `MainActivity.kt`, `NowPlayingSheet.kt`)**: Added **Light** to Theme settings with readable contrast and dynamic light/dark system status/navigation bar icons.
-- 🟢 **Library Friends Online Color (`MainScreens.kt`, `FriendsAndProfileScreens.kt`)**: Online friends now show distinct green status indicators and colored online status text in Library -> Friends as well as the Friends tab.
-- 🏅 **Profile Badges & Pull-to-Refresh (`FriendsAndProfileScreens.kt`, `EviApiClient.kt`)**: Displays user flairs (`/api/flairs`), Evi Premium badge, and earned milestone badges on profile pages—tapping any badge explains what it means—plus pull-to-refresh (`PullToRefreshBox`) when scrolling up at the top of a profile.
+- 🔍 **Higher-Recall Playlist Importer (`PlaylistImporter.kt`, `EviApiClient.kt`)**:
+  - Serializes and paces import search queries (`concurrency = 1`, `650ms` pacing) and prevents empty HTTP `200` soft-drops from poisoning `searchCache`.
+  - Adds artist-catalog seeding (`getArtistCatalogSongs`), `ImportProgress.Retrying` live pass-2 progress, full YouTube `ytInitialData` track list merging, collab/producer parenthetical stripping, inline `w/` collaborator stripping, joined-apostrophe normalization, and tight-duration SoundCloud uploader fallback matching.
+- 🔀 **Unified Remote + Local MP3 Playlists (`LocalTracksStore.kt`, `EviApplication.kt`, `Models.kt`, `MainScreens.kt`)**:
+  - Same-named local MP3 supplement playlists now merge seamlessly into matching Evi playlists (`mergePlaylists`), preserve playlist cover artwork (`file://` / `content://` support in `Playlist.resolvedCoverUrl()`), auto-replace re-tagged local tracks cleanly, and pre-fill the MP3 playlist name after URL imports.
+- 🎨 **UI Clutter & Spacing Cleanup (`FriendsAndProfileScreens.kt`, `DetailScreens.kt`, `MiniPlayer.kt`, `MainScreens.kt`)**:
+  - **Profile**: Collapsible single-row `Badges` strip with **Show all / Collapse** toggle so `Play top songs` and `Listening stats` stay visible above the fold; removes redundant duplicate name in top bar and allows 2-line display names.
+  - **Friends & Library Friends**: Removes duplicate `"Offline"` subtitle text on offline friend rows.
+  - **Playlist Detail & MiniPlayer & Settings**: Fixes `"Download"` button wrapping next to `Play`/`Shuffle`, insets the MiniPlayer progress bar inside its rounded corners without corner bleed, and highlights active Sleep Timer presets alongside dynamic app version display.
 
 ### 🔒 Security & Verification:
-- Built and tested via `./gradlew.bat testDebugUnitTest assembleRelease` (`76/76` unit & ExoPlayer tests passed, `0` skipped).
+- Built and tested via `./gradlew.bat testDebugUnitTest assembleRelease` (`78/78` unit & ExoPlayer tests passed, `0` skipped).
+- Visually verified across dark & light modes on `JayDroid_API35` (`RTX 2070 SUPER` host GPU).
 - **File**: `{apk_name}`
 - **SHA-256 Checksum**:
   `{sha256_hash}`

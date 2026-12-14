@@ -659,9 +659,8 @@ private fun FriendActivityCard(
                 )
             }
 
-            Spacer(modifier = Modifier.height(3.dp))
-
             if (!friend.isOffline && currentSong != null) {
+                Spacer(modifier = Modifier.height(3.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     ArtworkImage(
                         url = currentSong.resolvedCoverUrl(128),
@@ -678,9 +677,10 @@ private fun FriendActivityCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-            } else {
+            } else if (!friend.isOffline) {
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = if (friend.isOffline) "Offline" else "Not playing music right now",
+                    text = "Not playing music right now",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.textMuted,
                     maxLines = 1,
@@ -941,6 +941,7 @@ fun ProfileScreen(
     var profile by remember(isOwnTab, codeOrId, currentUser?.id) { mutableStateOf<ProfileResponse?>(null) }
     var flairs by remember(isOwnTab, codeOrId, currentUser?.id) { mutableStateOf<List<FlairDef>>(emptyList()) }
     var selectedBadge by remember { mutableStateOf<EviBadgeUi?>(null) }
+    var badgesExpanded by remember(isOwnTab, codeOrId) { mutableStateOf(false) }
     var error by remember(isOwnTab, codeOrId, currentUser?.id) { mutableStateOf<String?>(null) }
     var showAllTopSongs by remember(isOwnTab, codeOrId) { mutableStateOf(false) }
     var actionBusy by remember { mutableStateOf(false) }
@@ -999,9 +1000,9 @@ fun ProfileScreen(
             }
             Text(
                 text = when {
+                    isOwnTab -> "Profile"
                     profile != null -> profile!!.user.label
                     nameHint.isNotBlank() -> nameHint
-                    isOwnTab -> "Profile"
                     else -> "User profile"
                 },
                 style = MaterialTheme.typography.titleLarge,
@@ -1177,7 +1178,7 @@ fun ProfileScreen(
                                 text = data.user.label,
                                 style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                                 color = colors.textPrimary,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                             if (data.user.username.isNotBlank()) {
@@ -1243,36 +1244,54 @@ fun ProfileScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                                .padding(top = 6.dp, bottom = 4.dp)
                         ) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                allProfileBadges.forEach { badge ->
-                                    Row(
+                                Text(
+                                    text = "Badges (${allProfileBadges.size})",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.textSecondary
+                                )
+                                if (allProfileBadges.size > 3) {
+                                    Text(
+                                        text = if (badgesExpanded) "Collapse" else "Show all",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.accent,
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(18.dp))
-                                            .background(badge.tint.copy(alpha = 0.14f))
-                                            .border(1.dp, badge.tint.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
-                                            .clickable { selectedBadge = badge }
-                                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = badge.icon,
-                                            contentDescription = badge.title,
-                                            tint = badge.tint,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(5.dp))
-                                        Text(
-                                            text = badge.title,
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = colors.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { badgesExpanded = !badgesExpanded }
+                                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            if (badgesExpanded) {
+                                FlowRow(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    allProfileBadges.forEach { badge ->
+                                        ProfileBadgeChip(badge = badge, textColor = colors.textPrimary) {
+                                            selectedBadge = badge
+                                        }
+                                    }
+                                }
+                            } else {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(allProfileBadges, key = { "b_${it.id}" }) { badge ->
+                                        ProfileBadgeChip(badge = badge, textColor = colors.textPrimary) {
+                                            selectedBadge = badge
+                                        }
                                     }
                                 }
                             }
@@ -1916,6 +1935,38 @@ private fun ProfileStatCard(
             text = sublabel,
             style = MaterialTheme.typography.labelSmall,
             color = colors.textMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun ProfileBadgeChip(
+    badge: EviBadgeUi,
+    textColor: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(18.dp))
+            .background(badge.tint.copy(alpha = 0.14f))
+            .border(1.dp, badge.tint.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = badge.icon,
+            contentDescription = badge.title,
+            tint = badge.tint,
+            modifier = Modifier.size(14.dp)
+        )
+        Spacer(modifier = Modifier.width(5.dp))
+        Text(
+            text = badge.title,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = textColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

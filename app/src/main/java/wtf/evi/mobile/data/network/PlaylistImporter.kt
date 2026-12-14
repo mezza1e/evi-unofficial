@@ -199,6 +199,7 @@ data class ImportMatchResult(
 sealed interface ImportProgress {
     data object Reading : ImportProgress
     data class Matching(val completed: Int, val total: Int) : ImportProgress
+    data class Retrying(val completed: Int, val total: Int) : ImportProgress
     data class Saving(val matched: Int, val total: Int) : ImportProgress
 }
 
@@ -717,7 +718,15 @@ object PlaylistImportMatcher {
         RegexOption.IGNORE_CASE
     )
     private val prodTagRegex = Regex(
-        """\s*[(\[]\s*(?:&|prod\.?\s|produced\s+by\b)[^)\]]*[)\]]""",
+        """\s*[(\[]\s*(?:&|prod\.?\s|produced\s+by\b|prod\s+by\b)[^)\]]*[)\]]""",
+        RegexOption.IGNORE_CASE
+    )
+    private val collabParenRegex = Regex(
+        """\s*[(\[]\s*(?!.*\b(?:live|acoustic|instrumental|karaoke|demo|remix|slowed|sped\s+up|nightcore|extended|radio\s+edit|pt\.?|part|vol\.?)\b)[^)\]]*(?:\s+[xX&/+]\s+|\s+feat(?:uring)?\b|\s+ft\.?\b)[^)\]]*[)\]]""",
+        RegexOption.IGNORE_CASE
+    )
+    private val inlineWithArtistRegex = Regex(
+        """\s+\bw/\s*[^\s(\[]+(?:\s+[^\s(\[]+){0,2}(?=\s*[(\[]|$)""",
         RegexOption.IGNORE_CASE
     )
     private val featWordParenRegex = Regex(
@@ -776,6 +785,17 @@ object PlaylistImportMatcher {
             .trim()
     }
 
+    internal fun normalizeTextJoinedApostrophes(value: String): String {
+        val decomposed = Normalizer.normalize(value.lowercase(Locale.ROOT), Normalizer.Form.NFD)
+        return diacriticsRegex.replace(decomposed, "")
+            .replace('ı', 'i')
+            .replace("'", "")
+            .replace("’", "")
+            .replace("‘", "")
+            .let { nonAlnumRegex.replace(it, " ") }
+            .trim()
+    }
+
     internal fun normOrCompact(value: String): String =
         normalizeText(value).ifEmpty { multiSpaceRegex.replace(value.lowercase(Locale.ROOT), "") }
 
@@ -793,13 +813,33 @@ object PlaylistImportMatcher {
             .let { trailingExplicitRegex.replace(it, "") }
             .let { soundtrackTagRegex.replace(it, "") }
             .let { prodTagRegex.replace(it, "") }
+            .let { collabParenRegex.replace(it, "") }
             .let { featWordParenRegex.replace(it, "") }
             .let { withParenRegex.replace(it, "") }
             .let { trailingFeatRegex.replace(it, "") }
             .let { trailingProdRegex.replace(it, "") }
+            .let { inlineWithArtistRegex.replace(it, "") }
             .let { remasterRegex.replace(it, "") }
             .let { versionRegex.replace(it, "") }
         return normalizeText(stripped)
+    }
+
+    internal fun stripTitleDecorationsJoined(title: String): String {
+        val stripped = title
+            .let { discPrefixRegex.replace(it, "") }
+            .let { explicitTagRegex.replace(it, "") }
+            .let { trailingExplicitRegex.replace(it, "") }
+            .let { soundtrackTagRegex.replace(it, "") }
+            .let { prodTagRegex.replace(it, "") }
+            .let { collabParenRegex.replace(it, "") }
+            .let { featWordParenRegex.replace(it, "") }
+            .let { withParenRegex.replace(it, "") }
+            .let { trailingFeatRegex.replace(it, "") }
+            .let { trailingProdRegex.replace(it, "") }
+            .let { inlineWithArtistRegex.replace(it, "") }
+            .let { remasterRegex.replace(it, "") }
+            .let { versionRegex.replace(it, "") }
+        return normalizeTextJoinedApostrophes(stripped)
     }
 
     /** Scores how accurately [candidate] matches [target]; 0 means the candidate is rejected. */
@@ -829,14 +869,37 @@ object PlaylistImportMatcher {
                 candidateLead.split(Regex(",\\s*"))
             ).map(::normOrCompact)
 
+        val targetIsrc = target.resolvedIsrc
+        val sameIsrc = targetIsrc.isNotEmpty() && targetIsrc == candidate.resolvedIsrc
+        val durationDiff = if (target.duration > 0.0 && candidate.duration > 0.0) {
+            abs(target.duration - candidate.duration)
+        } else {
+            0.0
+        }
+
         if (primaryTargetArtist.isEmpty() ||
             (candidateMainArtist != primaryTargetArtist && !candidateParts.contains(primaryTargetArtist))
         ) {
+            // Allow tightly verified SoundCloud/community reupload matches when duration matches within 5s
+            // AND either the artist + title both appear inside `candidate.title` ("Artist - Title") or
+            // the full title including producer tag matches verbatim.
+            val candTitleNorm = normalizeText(candidate.title)
+            val targetTitleClean = stripTitleDecorations(target.title)
+            val tightDuration = target.duration > 0.0 && candidate.duration > 0.0 && durationDiff <= 5.0
+            val artistAndTitleInCandTitle = targetTitleClean.isNotEmpty() &&
+                candTitleNorm.contains(primaryTargetArtist) &&
+                candTitleNorm.contains(targetTitleClean)
+            val targetHasProdTag = prodTagRegex.containsMatchIn(target.title)
+            val fullTitleVerbatimWithProd = targetHasProdTag &&
+                normalizeText(target.title).let { normFull ->
+                    normFull.isNotEmpty() && normFull == candTitleNorm
+                }
+            if ((tightDuration || sameIsrc) && (artistAndTitleInCandTitle || fullTitleVerbatimWithProd)) {
+                return 85 + (if (sameIsrc) 180 else 0) + (if (durationDiff <= 2.0) 10 else 0)
+            }
             return 0
         }
 
-        val targetIsrc = target.resolvedIsrc
-        val sameIsrc = targetIsrc.isNotEmpty() && targetIsrc == candidate.resolvedIsrc
         val knownArtists = (targetArtists.map(::normOrCompact) + candidateParts)
             .filter { it.isNotEmpty() }
             .toSet()
@@ -847,18 +910,15 @@ object PlaylistImportMatcher {
                 if (inner in knownArtists) "" else match.value
             }
 
-        if (stripTitleDecorations(stripCoArtistParens(target.title)) !=
-            stripTitleDecorations(stripCoArtistParens(candidate.title)) &&
-            !sameIsrc
-        ) {
+        val tDecorated = stripTitleDecorations(stripCoArtistParens(target.title))
+        val cDecorated = stripTitleDecorations(stripCoArtistParens(candidate.title))
+        val tJoined = stripTitleDecorationsJoined(stripCoArtistParens(target.title))
+        val cJoined = stripTitleDecorationsJoined(stripCoArtistParens(candidate.title))
+
+        if (tDecorated != cDecorated && tJoined != cJoined && !sameIsrc) {
             return 0
         }
 
-        val durationDiff = if (target.duration > 0.0 && candidate.duration > 0.0) {
-            abs(target.duration - candidate.duration)
-        } else {
-            0.0
-        }
         if (durationDiff > 12.0 && !sameIsrc) return 0
 
         return 100 +
@@ -917,32 +977,67 @@ object PlaylistImportMatcher {
     )
 
     /**
-     * Resolves all [tracks] against Evi's catalog using bounded concurrency and rate-limit retries,
-     * reporting completed track counts through [onProgress].
+     * Resolves all [tracks] against Evi's catalog using bounded concurrency, polite request pacing,
+     * multi-variant queries, artist catalog seeding, and automatic retries for soft-dropped/429 responses.
      */
     suspend fun matchTracks(
         tracks: List<ImportedTrack>,
         searchFn: suspend (String) -> List<Song>,
         onProgress: (completed: Int, total: Int) -> Unit = { _, _ -> },
-        concurrency: Int = 6,
+        concurrency: Int = 2,
         retryPassDelayMs: Long = 3_000L,
         serverBackoffMs: List<Long> = listOf(2_000L, 5_000L, 10_000L, 20_000L),
         rateLimitDefaultWaitMs: Long = 5_000L,
-        maxJitterMs: Long = 1_500L
+        maxJitterMs: Long = 1_500L,
+        pacingDelayMs: Long = 0L,
+        forceSearchFn: (suspend (String) -> List<Song>)? = null,
+        artistCatalogFn: (suspend (String) -> List<Song>)? = null,
+        onRetryProgress: (completed: Int, total: Int) -> Unit = { _, _ -> }
     ): List<Song> {
         if (tracks.isEmpty()) return emptyList()
         val total = tracks.size
         val attempts = arrayOfNulls<TrackAttempt>(total)
         val completedCount = AtomicInteger(0)
         val nextIndex = AtomicInteger(0)
+        val catalogLock = Any()
+        val discoveredCatalog = ArrayList<Song>()
+        val discoveredIds = HashSet<String>()
+        val fetchedArtistIds = java.util.Collections.synchronizedSet(HashSet<String>())
 
-        suspend fun searchWithBackoff(query: String): List<Song>? {
+        fun addToCatalog(songs: List<Song>) {
+            synchronized(catalogLock) {
+                for (s in songs) {
+                    if (s.id.isNotBlank() && discoveredIds.add(s.id)) {
+                        discoveredCatalog.add(s)
+                    }
+                }
+            }
+        }
+
+        suspend fun seedArtistCatalogIfNeeded(matchedSong: Song) {
+            val fetcher = artistCatalogFn ?: return
+            val artistId = matchedSong.artistId.trim()
+            if (artistId.isBlank() || !fetchedArtistIds.add(artistId)) return
+            val songs = runCatching { fetcher(artistId) }.getOrDefault(emptyList())
+            if (songs.isNotEmpty()) addToCatalog(songs)
+        }
+
+        fun checkLocalCatalog(track: ImportedTrack): Song? {
+            val snapshot = synchronized(catalogLock) { discoveredCatalog.toList() }
+            return if (snapshot.isEmpty()) null else bestImportMatch(track, snapshot)
+        }
+
+        suspend fun searchWithBackoff(query: String, bypassCache: Boolean): List<Song>? {
             var rateLimitAttempts = 0
             var serverAttempts = 0
+            val runner = if (bypassCache && forceSearchFn != null) forceSearchFn else searchFn
             while (true) {
                 currentCoroutineContext().ensureActive()
                 try {
-                    return searchFn(query)
+                    if (pacingDelayMs > 0L) delay(pacingDelayMs)
+                    val res = runner(query)
+                    if (res.isNotEmpty()) addToCatalog(res)
+                    return res
                 } catch (err: ApiHttpException) {
                     if (err.code == 429 && rateLimitAttempts < 30) {
                         rateLimitAttempts++
@@ -969,11 +1064,10 @@ object PlaylistImportMatcher {
             }
         }
 
-        suspend fun matchSingle(track: ImportedTrack): TrackAttempt {
-            val primaryQuery = "${track.title} ${track.resolvedArtist}".trim()
-            val primaryResults = if (primaryQuery.isNotBlank()) searchWithBackoff(primaryQuery) else emptyList()
-            val primaryMatch = primaryResults?.let { bestImportMatch(track, it) }
-            if (primaryMatch != null) return TrackAttempt(primaryMatch, failed = false)
+        suspend fun matchSingle(track: ImportedTrack, isRetryPass: Boolean): TrackAttempt {
+            checkLocalCatalog(track)?.let { localHit ->
+                return TrackAttempt(localHit, failed = false)
+            }
 
             val primaryArtist = track.resolvedArtist
                 .split(primarySearchArtistSplitRegex)
@@ -983,25 +1077,48 @@ object PlaylistImportMatcher {
             val simplifiedTitle = track.title
                 .let { anyParenBracketRegex.replace(it, " ") }
                 .let { trailingDashSuffixRegex.replace(it, "") }
+                .let { inlineWithArtistRegex.replace(it, "") }
                 .let { multiSpaceRegex.replace(it, " ") }
                 .trim()
-            val fallbackQuery = "$simplifiedTitle $primaryArtist".trim()
 
-            var fallbackResults: List<Song>? = null
-            var fallbackRan = false
-            var fallbackMatch: Song? = null
-            if (fallbackQuery.isNotBlank() && fallbackQuery != primaryQuery) {
-                fallbackRan = true
-                fallbackResults = searchWithBackoff(fallbackQuery)
-                fallbackMatch = fallbackResults?.let { bestImportMatch(track, it) }
+            val queries = buildList {
+                // Clean title + primary artist avoids upstream search poisoning by "(Prod. ...)" tags
+                if (simplifiedTitle.isNotBlank() || primaryArtist.isNotBlank()) {
+                    add("$simplifiedTitle $primaryArtist".trim())
+                }
+                if (isRetryPass) {
+                    if (primaryArtist.isNotBlank() && simplifiedTitle.isNotBlank()) {
+                        add("$primaryArtist $simplifiedTitle")
+                    }
+                    if (track.title.isNotBlank()) add(track.title.trim())
+                    if (simplifiedTitle.isNotBlank() &&
+                        (simplifiedTitle.contains(' ') || simplifiedTitle.length >= 4)
+                    ) {
+                        add(simplifiedTitle)
+                    }
+                }
+            }.distinct().filter { it.isNotBlank() }
+
+            var anyNetworkError = false
+            for (q in queries) {
+                val res = searchWithBackoff(q, bypassCache = isRetryPass)
+                if (res == null) {
+                    anyNetworkError = true
+                    continue
+                }
+                val match = bestImportMatch(track, res)
+                if (match != null) {
+                    seedArtistCatalogIfNeeded(match)
+                    return TrackAttempt(match, failed = false)
+                }
             }
 
-            val preMatched = fallbackMatch
-                ?: track.song?.takeIf { it.id.isNotBlank() && it.url.isNotBlank() }
-            return TrackAttempt(
-                song = preMatched,
-                failed = preMatched == null && primaryResults == null && (!fallbackRan || fallbackResults == null)
-            )
+            val preMatched = track.song?.takeIf { it.id.isNotBlank() && it.url.isNotBlank() }
+            if (preMatched != null) {
+                seedArtistCatalogIfNeeded(preMatched)
+                return TrackAttempt(preMatched, failed = false)
+            }
+            return TrackAttempt(song = null, failed = anyNetworkError)
         }
 
         coroutineScope {
@@ -1011,26 +1128,31 @@ object PlaylistImportMatcher {
                     while (true) {
                         val index = nextIndex.getAndIncrement()
                         if (index >= total) break
-                        attempts[index] = matchSingle(tracks[index])
+                        attempts[index] = matchSingle(tracks[index], isRetryPass = false)
                         onProgress(completedCount.incrementAndGet(), total)
                     }
                 }
             }.awaitAll()
         }
 
-        val failedIndices = attempts.indices.filter { attempts[it]?.failed == true }
+        val failedIndices = attempts.indices.filter { attempts[it]?.song == null }
         if (failedIndices.isNotEmpty()) {
             if (retryPassDelayMs > 0L) delay(retryPassDelayMs)
+            val retryTotal = failedIndices.size
+            val retryDone = AtomicInteger(0)
             val retryCursor = AtomicInteger(0)
+            onRetryProgress(0, retryTotal)
             coroutineScope {
-                val retryWorkers = minOf(2, failedIndices.size)
+                val retryWorkers = minOf(1, retryTotal)
                 (0 until retryWorkers).map {
                     async {
                         while (true) {
                             val cursor = retryCursor.getAndIncrement()
-                            if (cursor >= failedIndices.size) break
+                            if (cursor >= retryTotal) break
                             val trackIdx = failedIndices[cursor]
-                            attempts[trackIdx] = matchSingle(tracks[trackIdx])
+                            if (pacingDelayMs > 0L) delay(pacingDelayMs / 2L)
+                            attempts[trackIdx] = matchSingle(tracks[trackIdx], isRetryPass = true)
+                            onRetryProgress(retryDone.incrementAndGet(), retryTotal)
                         }
                     }
                 }.awaitAll()

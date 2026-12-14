@@ -741,4 +741,144 @@ class PlaylistImportTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun matchesCollabProducerTagsCurlyApostrophesAndUploaderReuploads() {
+        val speedTarget = ImportedTrack(
+            title = "Speed (coupe x serafim)",
+            artist = "JustWarrenPeace",
+            duration = 117.0
+        )
+        val speedCatalog = Song(
+            id = "VSdgHlMXg8j",
+            title = "Speed (Prod. coupe)",
+            artist = "JustWarrenPeace",
+            duration = 120.0,
+            url = "/api/stream/VSdgHlMXg8j"
+        )
+        assertEquals("VSdgHlMXg8j", PlaylistImportMatcher.bestImportMatch(speedTarget, listOf(speedCatalog))?.id)
+
+        val veraTarget = ImportedTrack(
+            title = "Vera’s Ambition (Prod. Skeyez)",
+            artist = "JustWarrenPeace",
+            duration = 218.0
+        )
+        val veraCatalog = Song(
+            id = "vera_1",
+            title = "Veras Ambition",
+            artist = "JustWarrenPeace",
+            duration = 218.0,
+            url = "/api/stream/vera_1"
+        )
+        assertEquals("vera_1", PlaylistImportMatcher.bestImportMatch(veraTarget, listOf(veraCatalog))?.id)
+
+        val shibuyaTarget = ImportedTrack(
+            title = "7AM In Shibuya (Prod. Skeyez)",
+            artist = "JustWarrenPeace",
+            duration = 170.0
+        )
+        val shibuyaCatalog = Song(
+            id = "OwuAMzj03DV",
+            title = "7AM In Shibuya (Prod. Skeyez)",
+            artist = "死Káţzléîñ死",
+            duration = 170.0,
+            url = "/api/stream/OwuAMzj03DV"
+        )
+        assertEquals("OwuAMzj03DV", PlaylistImportMatcher.bestImportMatch(shibuyaTarget, listOf(shibuyaCatalog))?.id)
+
+        val ebabeTarget = ImportedTrack(
+            title = "e-babe",
+            artist = "PiNKII",
+            duration = 201.0
+        )
+        val ebabeCatalog = Song(
+            id = "V54KS8ovhO1",
+            title = "PiNKII & JustWarrenPeace - e-babe",
+            artist = "死Káţzléîñ死",
+            duration = 201.0,
+            url = "/api/stream/V54KS8ovhO1"
+        )
+        assertEquals("V54KS8ovhO1", PlaylistImportMatcher.bestImportMatch(ebabeTarget, listOf(ebabeCatalog))?.id)
+    }
+
+    @Test
+    fun importPlaylistRecoversFromEmptyHttp200DropsSeedsArtistCatalogAndMergesLargerYouTubeHtml() = runTest {
+        val server = MockWebServer()
+        val brokenHeartsHits = AtomicInteger(0)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/api/import") -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""{"name":"jwp","tracks":[{"title":"Thank You","artist":"JustWarrenPeace","duration":137}]}""")
+                    path.startsWith("/playlist?list=PLP2JfWD0AyZI") -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            <html><body><script>var ytInitialData = {
+                              "metadata":{"playlistMetadataRenderer":{"title":"jwp"}},
+                              "contents":{"items":[
+                                {"playlistVideoRenderer":{"title":{"runs":[{"text":"Thank You"}]},"shortBylineText":{"runs":[{"text":"JustWarrenPeace"}]},"lengthSeconds":"137"}},
+                                {"playlistVideoRenderer":{"title":{"runs":[{"text":"Broken Hearts (Prod. benna)"}]},"shortBylineText":{"runs":[{"text":"JustWarrenPeace"}]},"lengthSeconds":"75"}},
+                                {"playlistVideoRenderer":{"title":{"runs":[{"text":"Human (Prod. Skeyez)"}]},"shortBylineText":{"runs":[{"text":"JustWarrenPeace"}]},"lengthSeconds":"161"}}
+                              ]}
+                            };</script></body></html>
+                            """.trimIndent()
+                        )
+                    path == "/api/catalog/artists/L7b2U20zdB6?album_limit=25" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                              "artist":{"id":"L7b2U20zdB6","name":"JustWarrenPeace"},
+                              "albums":[],
+                              "top_songs":[
+                                {"id":"human_1","title":"Human (Prod. Skeyez)","artist":"JustWarrenPeace","artist_id":"L7b2U20zdB6","duration":160,"url":"/api/stream/human_1"}
+                              ]
+                            }
+                            """.trimIndent()
+                        )
+                    path.startsWith("/api/search") -> {
+                        val query = URLDecoder.decode(path.substringAfter("q="), StandardCharsets.UTF_8.name())
+                        when {
+                            query == "Thank You JustWarrenPeace" -> MockResponse().setResponseCode(200).setBody(
+                                """{"results":[{"id":"ty_1","title":"Thank You","artist":"JustWarrenPeace","artist_id":"L7b2U20zdB6","duration":137,"url":"/api/stream/ty_1"}]}"""
+                            )
+                            query.contains("Broken Hearts") -> {
+                                if (brokenHeartsHits.getAndIncrement() == 0) {
+                                    // First attempt simulates upstream empty HTTP 200 soft-drop
+                                    MockResponse().setResponseCode(200).setBody("""{"results":[]}""")
+                                } else {
+                                    MockResponse().setResponseCode(200).setBody(
+                                        """{"results":[{"id":"bh_1","title":"Broken Hearts (Prod. benna)","artist":"JustWarrenPeace","artist_id":"L7b2U20zdB6","duration":76,"url":"/api/stream/bh_1"}]}"""
+                                    )
+                                }
+                            }
+                            else -> MockResponse().setResponseCode(200).setBody("""{"results":[]}""")
+                        }
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val client = newApiClient(baseUrl)
+            val result = client.importPlaylistFromUrl(
+                rawUrl = "https://youtube.com/playlist?list=PLP2JfWD0AyZI",
+                youtubePlaylistBaseUrl = baseUrl,
+                retryPassDelayMs = 1L,
+                serverBackoffMs = listOf(1L),
+                rateLimitDefaultWaitMs = 1L,
+                maxJitterMs = 0L
+            )
+            assertEquals("jwp", result.playlistName)
+            assertEquals(listOf("ty_1", "bh_1", "human_1"), result.matchedSongs.map { it.id })
+            assertEquals(0, result.unmatchedCount)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

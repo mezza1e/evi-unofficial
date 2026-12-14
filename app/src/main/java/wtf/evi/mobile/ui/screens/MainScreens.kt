@@ -1536,17 +1536,15 @@ fun LibraryScreen(
                                             color = statusColor
                                         )
                                     }
-                                    Text(
-                                        text = when {
-                                            friend.isOffline -> "Offline"
-                                            friendSong != null -> "${friendSong.title} • ${friendSong.artist}"
-                                            else -> "Online"
-                                        },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = if (!friend.isOffline) statusColor else colors.textSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    if (!friend.isOffline) {
+                                        Text(
+                                            text = if (friendSong != null) "${friendSong.title} • ${friendSong.artist}" else "Online",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = statusColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                                 if (!friend.isOffline && friendSong != null) {
                                     IconButton(onClick = { onPlaySongs(listOf(friendSong), 0, false) }) {
@@ -1740,6 +1738,12 @@ fun LibraryScreen(
                                             } else null
                                             importFeedback = "Matching songs (${progress.completed}/${progress.total})..."
                                         }
+                                        is ImportProgress.Retrying -> {
+                                            importProgressFraction = if (progress.total > 0) {
+                                                (progress.completed.toFloat() / progress.total).coerceIn(0f, 1f)
+                                            } else null
+                                            importFeedback = "Verifying unmatched tracks (${progress.completed}/${progress.total})..."
+                                        }
                                         is ImportProgress.Saving -> {
                                             importProgressFraction = 1f
                                             importFeedback = "Saving ${progress.matched} songs..."
@@ -1751,6 +1755,9 @@ fun LibraryScreen(
                                     importProgressFraction = null
                                     importFeedback = outcome.message
                                     importedPlaylist = outcome.playlist
+                                    if (outcome.playlist != null && mp3PlaylistName == "Imported MP3s") {
+                                        mp3PlaylistName = outcome.playlist.name
+                                    }
                                 }
                             )
                         }

@@ -207,23 +207,41 @@ class EviApiClient(
         return res
     }
 
-    /** Queries `/api/search?q=...` without swallowing HTTP 429/5xx errors so import retries can back off. */
-    suspend fun searchForImport(query: String): List<Song> {
+    /** Queries `/api/search?q=...` without swallowing HTTP 429/5xx errors or caching empty misses. */
+    suspend fun searchForImport(query: String, bypassCache: Boolean = false): List<Song> {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return emptyList()
         val cacheKey = "import:${trimmed.lowercase()}"
-        synchronized(searchCache) {
-            searchCache[cacheKey]?.let { return it.results }
+        if (!bypassCache) {
+            synchronized(searchCache) {
+                searchCache[cacheKey]?.takeIf { it.results.isNotEmpty() }?.let { return it.results }
+            }
         }
         val url = "$baseUrl/api/search".toHttpUrl().newBuilder()
             .addQueryParameter("q", trimmed)
             .build()
             .toString()
         val res = getJson<SearchResponse>(url)
-        synchronized(searchCache) {
-            searchCache[cacheKey] = res
+        if (res.results.isNotEmpty()) {
+            synchronized(searchCache) {
+                searchCache[cacheKey] = res
+            }
         }
         return res.results
+    }
+
+    /** Loads top tracks and up to 5 albums for a discovered catalog artist to resolve remaining playlist tracks offline. */
+    suspend fun getArtistCatalogSongs(artistId: String): List<Song> {
+        if (artistId.isBlank()) return emptyList()
+        val detail = runCatching { getArtist(artistId) }.getOrNull() ?: return emptyList()
+        val out = ArrayList<Song>(detail.topSongs.size + 40)
+        out.addAll(detail.topSongs)
+        for (album in detail.albums.take(5)) {
+            if (album.id.isBlank()) continue
+            val albumSongs = runCatching { getAlbum(album.id).songs }.getOrDefault(emptyList())
+            out.addAll(albumSongs)
+        }
+        return out.distinctBy { it.id }
     }
 
     suspend fun getAlbum(albumId: String): AlbumDetailResponse {
@@ -536,11 +554,12 @@ class EviApiClient(
         youtubePlaylistBaseUrl: String = "https://www.youtube.com",
         soundCloudApiBaseUrl: String = "https://api-v2.soundcloud.com",
         soundCloudWebBaseUrl: String? = null,
-        concurrency: Int = 6,
-        retryPassDelayMs: Long = 3_000L,
+        concurrency: Int = 1,
+        retryPassDelayMs: Long = 3_500L,
         serverBackoffMs: List<Long> = listOf(2_000L, 5_000L, 10_000L, 20_000L),
         rateLimitDefaultWaitMs: Long = 5_000L,
-        maxJitterMs: Long = 1_500L
+        maxJitterMs: Long = 1_500L,
+        pacingDelayMs: Long = if (retryPassDelayMs < 100L) 0L else 650L
     ): ImportMatchResult {
         onProgress(ImportProgress.Reading)
         val canonicalUrl = PlaylistUrlHelper.canonicalizeForImport(rawUrl, ::resolveShortLink)
@@ -560,19 +579,42 @@ class EviApiClient(
             null
         }
 
-        if (imported == null || !imported.error.isNullOrBlank() || imported.tracks.isEmpty()) {
+        val ytFallback = if (ytListId != null) {
+            val ytTarget = if (youtubePlaylistBaseUrl != "https://www.youtube.com") {
+                "${youtubePlaylistBaseUrl.trimEnd('/')}/playlist?list=${URLEncoder.encode(ytListId, StandardCharsets.UTF_8.name())}"
+            } else {
+                canonicalUrl
+            }
+            runCatching { fetchYouTubePlaylistUrl(ytTarget) }.getOrNull()
+        } else {
+            null
+        }
+
+        if (ytFallback != null && ytFallback.tracks.isNotEmpty() &&
+            (imported == null || !imported.error.isNullOrBlank() || ytFallback.tracks.size > imported.tracks.size)
+        ) {
+            val preMatchedByTitle = imported?.tracks.orEmpty()
+                .filter { it.song != null }
+                .associateBy { PlaylistImportMatcher.stripTitleDecorations(it.title) }
+            val mergedTracks = ytFallback.tracks.map { ytTrack ->
+                if (ytTrack.song != null) ytTrack
+                else {
+                    val key = PlaylistImportMatcher.stripTitleDecorations(ytTrack.title)
+                    preMatchedByTitle[key]?.song?.let { ytTrack.copy(song = it) } ?: ytTrack
+                }
+            }
+            val mergedName = imported?.name?.takeIf { it.isNotBlank() } ?: ytFallback.name
+            imported = ImportResponse(
+                name = mergedName,
+                tracks = mergedTracks,
+                warning = imported?.warning
+            )
+            importError = null
+        } else if (imported == null || !imported.error.isNullOrBlank() || imported.tracks.isEmpty()) {
             val fallback = when {
                 spotifyResource != null -> {
                     val embedTarget = "${spotifyEmbedBaseUrl.trimEnd('/')}/embed/${spotifyResource.type}/${spotifyResource.id}"
                     runCatching { fetchSpotifyEmbedUrl(embedTarget) }.getOrNull()
-                }
-                ytListId != null -> {
-                    val ytTarget = if (youtubePlaylistBaseUrl != "https://www.youtube.com") {
-                        "${youtubePlaylistBaseUrl.trimEnd('/')}/playlist?list=${URLEncoder.encode(ytListId, StandardCharsets.UTF_8.name())}"
-                    } else {
-                        canonicalUrl
-                    }
-                    runCatching { fetchYouTubePlaylistUrl(ytTarget) }.getOrNull()
                 }
                 isSoundCloud -> {
                     val scTarget = if (!soundCloudWebBaseUrl.isNullOrBlank()) {
@@ -610,13 +652,17 @@ class EviApiClient(
 
         val matched = PlaylistImportMatcher.matchTracks(
             tracks = response.tracks,
-            searchFn = ::searchForImport,
+            searchFn = { q -> searchForImport(q, bypassCache = false) },
             onProgress = { done, total -> onProgress(ImportProgress.Matching(done, total)) },
             concurrency = concurrency,
             retryPassDelayMs = retryPassDelayMs,
             serverBackoffMs = serverBackoffMs,
             rateLimitDefaultWaitMs = rateLimitDefaultWaitMs,
-            maxJitterMs = maxJitterMs
+            maxJitterMs = maxJitterMs,
+            pacingDelayMs = pacingDelayMs,
+            forceSearchFn = { q -> searchForImport(q, bypassCache = true) },
+            artistCatalogFn = ::getArtistCatalogSongs,
+            onRetryProgress = { done, total -> onProgress(ImportProgress.Retrying(done, total)) }
         )
         val playlistName = response.name?.takeIf { it.isNotBlank() } ?: "Imported Playlist"
         return ImportMatchResult(

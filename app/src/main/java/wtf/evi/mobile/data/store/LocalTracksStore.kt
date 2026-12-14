@@ -47,6 +47,47 @@ class LocalTracksStore(context: Context) {
         fun isLocalSong(song: Song): Boolean =
             song.id.startsWith(LOCAL_SONG_PREFIX) || song.url.startsWith("file://")
 
+        fun isLocalSongId(songId: String): Boolean = songId.startsWith(LOCAL_SONG_PREFIX)
+
+        /**
+         * Combines remote Evi playlists with same-named local MP3 supplement playlists so all
+         * tracks (online catalog + local fallback files) appear seamlessly inside a single playlist.
+         */
+        internal fun mergePlaylists(
+            local: List<Playlist>,
+            remote: List<Playlist>
+        ): List<Playlist> {
+            if (local.isEmpty()) return remote
+            if (remote.isEmpty()) return local
+            val remoteByLowerName = HashMap<String, Int>(remote.size)
+            remote.forEachIndexed { idx, pl ->
+                val key = pl.name.trim().lowercase()
+                if (key.isNotEmpty() && key !in remoteByLowerName) {
+                    remoteByLowerName[key] = idx
+                }
+            }
+            val mergedRemote = remote.toMutableList()
+            val standaloneLocal = ArrayList<Playlist>(local.size)
+            for (localPl in local) {
+                val key = localPl.name.trim().lowercase()
+                val remoteIdx = remoteByLowerName[key]
+                if (remoteIdx != null) {
+                    val rem = mergedRemote[remoteIdx]
+                    val combinedSongs = (rem.songs + localPl.songs).distinctBy { it.id }
+                    val existingCover = rem.cover?.takeIf { it.isNotBlank() }
+                        ?: rem.songs.firstOrNull()?.resolvedCoverUrl(512)?.takeIf { it.isNotBlank() }
+                        ?: localPl.cover
+                    mergedRemote[remoteIdx] = rem.copy(
+                        songs = combinedSongs,
+                        cover = existingCover
+                    )
+                } else {
+                    standaloneLocal.add(localPl)
+                }
+            }
+            return (standaloneLocal + mergedRemote).distinctBy { it.id }
+        }
+
         internal fun extractTitleAndArtistFromFilename(rawDisplayName: String): Pair<String, String> {
             val base = rawDisplayName
                 .trim()
@@ -181,7 +222,9 @@ class LocalTracksStore(context: Context) {
                 val nextPlaylists = cur.playlists.toMutableList()
                 val targetPlaylist = if (existingIdx >= 0) {
                     val prev = nextPlaylists[existingIdx]
-                    val merged = (prev.songs + importedSongs).distinctBy { it.id }
+                    val incomingTitles = importedSongs.map { it.title.trim().lowercase() }.toSet()
+                    val keptPrev = prev.songs.filterNot { it.title.trim().lowercase() in incomingTitles }
+                    val merged = (keptPrev + importedSongs).distinctBy { it.id }
                     prev.copy(songs = merged).also { nextPlaylists[existingIdx] = it }
                 } else {
                     val newId = LOCAL_PLAYLIST_PREFIX + UUID.randomUUID().toString().take(8)
@@ -318,6 +361,68 @@ class LocalTracksStore(context: Context) {
             }
             val nextHistory = (listOf(nextEntry) + cur.history.filterNot { it.song.id == song.id }).take(200)
             persistStateLocked(cur.copy(history = nextHistory))
+        }
+    }
+
+    fun addSongToNamedPlaylist(playlistName: String, song: Song): Playlist? = synchronized(lock) {
+        val targetName = playlistName.trim().ifBlank { DEFAULT_MP3_PLAYLIST_NAME }
+        val cur = _state.value
+        val existingIdx = cur.playlists.indexOfFirst { it.name.trim().equals(targetName, ignoreCase = true) }
+        val next = cur.playlists.toMutableList()
+        val updated = if (existingIdx >= 0) {
+            val prev = next[existingIdx]
+            prev.copy(songs = prev.songs.filterNot { it.id == song.id } + song)
+                .also { next[existingIdx] = it }
+        } else {
+            val newId = LOCAL_PLAYLIST_PREFIX + UUID.randomUUID().toString().take(8)
+            Playlist(
+                id = newId,
+                name = targetName,
+                songs = listOf(song),
+                cover = song.coverUrl.takeIf { it.isNotBlank() }
+            ).also { next.add(0, it) }
+        }
+        persistStateLocked(cur.copy(playlists = next))
+        updated
+    }
+
+    fun removeSongFromNamedPlaylist(playlistName: String, songId: String): Playlist? = synchronized(lock) {
+        val targetName = playlistName.trim()
+        val cur = _state.value
+        val idx = cur.playlists.indexOfFirst { it.name.trim().equals(targetName, ignoreCase = true) }
+        if (idx < 0) return@synchronized null
+        val prev = cur.playlists[idx]
+        val nextSongs = prev.songs.filterNot { it.id == songId }
+        val next = cur.playlists.toMutableList()
+        if (nextSongs.isEmpty()) {
+            next.removeAt(idx)
+            persistStateLocked(cur.copy(playlists = next))
+            return@synchronized null
+        } else {
+            val updated = prev.copy(songs = nextSongs)
+            next[idx] = updated
+            persistStateLocked(cur.copy(playlists = next))
+            return@synchronized updated
+        }
+    }
+
+    fun renameNamedPlaylist(oldName: String, newName: String) = synchronized(lock) {
+        val trimmed = newName.trim()
+        if (trimmed.isBlank()) return@synchronized
+        val cur = _state.value
+        val idx = cur.playlists.indexOfFirst { it.name.trim().equals(oldName.trim(), ignoreCase = true) }
+        if (idx >= 0) {
+            val next = cur.playlists.toMutableList()
+            next[idx] = next[idx].copy(name = trimmed)
+            persistStateLocked(cur.copy(playlists = next))
+        }
+    }
+
+    fun deleteNamedPlaylist(name: String) = synchronized(lock) {
+        val cur = _state.value
+        val next = cur.playlists.filterNot { it.name.trim().equals(name.trim(), ignoreCase = true) }
+        if (next.size != cur.playlists.size) {
+            persistStateLocked(cur.copy(playlists = next))
         }
     }
 

@@ -66,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import wtf.evi.mobile.BuildConfig
 import wtf.evi.mobile.data.model.AccentColor
 import wtf.evi.mobile.data.model.Album
 import wtf.evi.mobile.data.model.AlbumDetailResponse
@@ -498,27 +499,30 @@ fun SongCollectionDetailScreen(
                 }
                 Spacer(modifier = Modifier.height(14.dp))
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val actionPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                     Button(
                         onClick = { if (songs.isNotEmpty()) onPlaySongs(songs, 0, false) },
                         enabled = songs.isNotEmpty(),
                         colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
-                        shape = RoundedCornerShape(24.dp)
+                        shape = RoundedCornerShape(24.dp),
+                        contentPadding = actionPadding
                     ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Play", fontWeight = FontWeight.SemiBold)
+                        Text("Play", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                     }
                     OutlinedButton(
                         onClick = { if (songs.isNotEmpty()) onPlaySongs(songs, 0, true) },
                         enabled = songs.isNotEmpty(),
-                        shape = RoundedCornerShape(24.dp)
+                        shape = RoundedCornerShape(24.dp),
+                        contentPadding = actionPadding
                     ) {
-                        Icon(Icons.Rounded.Shuffle, contentDescription = null, tint = colors.textPrimary)
+                        Icon(Icons.Rounded.Shuffle, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Shuffle", color = colors.textPrimary)
+                        Text("Shuffle", color = colors.textPrimary, maxLines = 1, softWrap = false)
                     }
                     if (onDownloadAll != null && songs.isNotEmpty()) {
                         val allDownloaded = songs.isNotEmpty() && songs.all { downloadedIds.contains(it.id) }
@@ -531,7 +535,8 @@ fun SongCollectionDetailScreen(
                                     onDownloadAll()
                                 }
                             },
-                            shape = RoundedCornerShape(24.dp)
+                            shape = RoundedCornerShape(24.dp),
+                            contentPadding = actionPadding
                         ) {
                             if (isDownloading) {
                                 CircularProgressIndicator(
@@ -540,16 +545,16 @@ fun SongCollectionDetailScreen(
                                     color = colors.accent
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Downloading...", color = colors.accent)
+                                Text("Downloading...", color = colors.accent, maxLines = 1, softWrap = false)
                             } else if (allDownloaded) {
                                 Icon(Icons.Rounded.DownloadDone, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Downloaded", color = colors.accent)
+                                Text("Downloaded", color = colors.accent, maxLines = 1, softWrap = false)
                             } else {
                                 Icon(Icons.Rounded.Download, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 val count = songs.count { downloadedIds.contains(it.id) }
-                                Text(if (count > 0) "Download ($count/${songs.size})" else "Download", color = colors.textPrimary)
+                                Text(if (count > 0) "Download ($count/${songs.size})" else "Download", color = colors.textPrimary, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -752,9 +757,15 @@ fun SettingsScreen(
             }
             Spacer(modifier = Modifier.height(8.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val activeSleepMins = sleepTimerRemainingMs?.let { ((it + 59_999L) / 60_000L).toInt() }
                 listOf(0 to "Off", 15 to "15 min", 30 to "30 min", 45 to "45 min", 60 to "1 hour").forEach { (mins, label) ->
+                    val isChipSelected = if (mins == 0) {
+                        sleepTimerRemainingMs == null
+                    } else {
+                        activeSleepMins != null && kotlin.math.abs(activeSleepMins - mins) <= 1
+                    }
                     FilterChip(
-                        selected = mins == 0 && sleepTimerRemainingMs == null,
+                        selected = isChipSelected,
                         onClick = { onSetSleepTimer(mins) },
                         label = { Text(label) },
                         colors = FilterChipDefaults.filterChipColors(
@@ -815,7 +826,7 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(24.dp))
             Text(
-                text = "Evi Unofficial v1.0.14",
+                text = "Evi Unofficial v${BuildConfig.VERSION_NAME}",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.textMuted
             )

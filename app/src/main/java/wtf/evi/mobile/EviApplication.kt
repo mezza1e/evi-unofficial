@@ -238,7 +238,7 @@ class AppContainer(context: Context) {
     }
 
     private fun publishLibraryState() {
-        _playlists.value = (localTracksStore.localPlaylists + remotePlaylists).distinctBy { it.id }
+        _playlists.value = LocalTracksStore.mergePlaylists(localTracksStore.localPlaylists, remotePlaylists)
         _history.value = LocalTracksStore.mergeHistoryEntries(remoteHistory, localTracksStore.localHistory)
     }
 
@@ -253,7 +253,12 @@ class AppContainer(context: Context) {
         }.onFailure { err ->
             emitToast(err.message ?: "MP3 import failed")
         }
-        return result
+        return result.map { outcome ->
+            val merged = _playlists.value.firstOrNull {
+                it.name.trim().equals(outcome.playlist.name.trim(), ignoreCase = true)
+            }
+            if (merged != null) outcome.copy(playlist = merged) else outcome
+        }
     }
 
     fun recordSongPlay(song: Song) {
@@ -376,6 +381,12 @@ class AppContainer(context: Context) {
             emitToast("Added to ${playlist.name}")
             return
         }
+        if (LocalTracksStore.isLocalSong(song)) {
+            localTracksStore.addSongToNamedPlaylist(playlist.name, song)
+            publishLibraryState()
+            emitToast("Added to ${playlist.name}")
+            return
+        }
         val updated = runCatching { apiClient.addSongsToPlaylist(playlist, listOf(song)) }.getOrNull()
         if (updated != null) {
             remotePlaylists = remotePlaylists.map { if (it.id == updated.id) updated else it }
@@ -396,13 +407,20 @@ class AppContainer(context: Context) {
             emitToast("Removed from ${playlist.name}")
             return
         }
-        val updated = runCatching { apiClient.removeSongFromPlaylist(playlist, songId) }.getOrNull()
+        if (LocalTracksStore.isLocalSongId(songId)) {
+            localTracksStore.removeSongFromNamedPlaylist(playlist.name, songId)
+            publishLibraryState()
+            emitToast("Removed from ${playlist.name}")
+            return
+        }
+        val remoteTarget = remotePlaylists.firstOrNull { it.id == playlist.id } ?: playlist
+        val updated = runCatching { apiClient.removeSongFromPlaylist(remoteTarget, songId) }.getOrNull()
         if (updated != null) {
             remotePlaylists = remotePlaylists.map { if (it.id == updated.id) updated else it }
             publishLibraryState()
             emitToast("Removed from ${playlist.name}")
         } else {
-            val localUpdated = playlist.copy(songs = playlist.songs.filterNot { it.id == songId })
+            val localUpdated = remoteTarget.copy(songs = remoteTarget.songs.filterNot { it.id == songId })
             remotePlaylists = remotePlaylists.map { if (it.id == localUpdated.id) localUpdated else it }
             publishLibraryState()
             emitToast("Removed from ${playlist.name}")
@@ -417,7 +435,9 @@ class AppContainer(context: Context) {
             }
             return
         }
-        val updated = runCatching { apiClient.renamePlaylist(playlist, newName) }.getOrNull()
+        localTracksStore.renameNamedPlaylist(playlist.name, newName)
+        val remoteTarget = remotePlaylists.firstOrNull { it.id == playlist.id } ?: playlist
+        val updated = runCatching { apiClient.renamePlaylist(remoteTarget, newName) }.getOrNull()
         if (updated != null) {
             remotePlaylists = remotePlaylists.map { if (it.id == updated.id) updated else it }
             publishLibraryState()
@@ -431,6 +451,10 @@ class AppContainer(context: Context) {
             publishLibraryState()
             emitToast("Playlist deleted")
             return
+        }
+        val targetName = remotePlaylists.firstOrNull { it.id == playlistId }?.name
+        if (!targetName.isNullOrBlank()) {
+            localTracksStore.deleteNamedPlaylist(targetName)
         }
         remotePlaylists = remotePlaylists.filterNot { it.id == playlistId }
         publishLibraryState()

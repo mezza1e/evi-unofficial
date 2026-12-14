@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Favorite
@@ -149,13 +150,16 @@ fun MiniPlayer(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(2.dp)
+                .padding(start = 10.dp, end = 10.dp, bottom = 4.dp)
+                .height(2.5.dp)
+                .clip(CircleShape)
                 .background(colors.textPrimary.copy(alpha = 0.14f))
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth(progress)
-                    .height(2.dp)
+                    .height(2.5.dp)
+                    .clip(CircleShape)
                     .background(colors.accent)
             )
         }

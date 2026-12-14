@@ -255,7 +255,13 @@ data class Playlist(
 ) {
     fun resolvedCoverUrl(): String {
         val c = cover?.takeIf { it.isNotBlank() }
-        if (c != null) return if (c.startsWith("http")) c else "$EVI_BASE_URL$c"
+        if (c != null) {
+            return if (c.startsWith("http") || c.startsWith("file://") || c.startsWith("content://")) {
+                c
+            } else {
+                "$EVI_BASE_URL$c"
+            }
+        }
         return songs.firstOrNull()?.resolvedCoverUrl(512) ?: ""
     }
 }

@@ -14,6 +14,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import wtf.evi.mobile.data.model.AudioQuality
 import wtf.evi.mobile.data.model.HistoryEntry
+import wtf.evi.mobile.data.model.Playlist
 import wtf.evi.mobile.data.model.Song
 import wtf.evi.mobile.data.store.LocalTracksStore
 import wtf.evi.mobile.player.MediaItemMapper
@@ -84,6 +85,22 @@ class LocalTracksStoreTest {
             )
             assertNotNull(merged.firstOrNull { it.song.id == importedSong.id })
             assertEquals(importedSong.id, merged.first().song.id)
+
+            // Same-named local supplement playlist merges cleanly with remote Evi playlist
+            val remoteJwp = Playlist(
+                id = "remote_jwp",
+                name = "jwp",
+                songs = listOf(Song(id = "evi_1", title = "Catalog Song", artist = "JustWarrenPeace"))
+            )
+            val localJwp = Playlist(
+                id = "${LocalTracksStore.LOCAL_PLAYLIST_PREFIX}abc",
+                name = "jwp",
+                songs = listOf(importedSong)
+            )
+            val unified = LocalTracksStore.mergePlaylists(listOf(localJwp), listOf(remoteJwp))
+            assertEquals(1, unified.size)
+            assertEquals("remote_jwp", unified.single().id)
+            assertEquals(listOf("evi_1", importedSong.id), unified.single().songs.map { it.id })
         } finally {
             sourceMp3.delete()
         }
