@@ -640,7 +640,7 @@ class EviViewModel(val container: AppContainer) : ViewModel() {
                 val imported = container.apiClient.importPlaylistFromUrl(
                     rawUrl = url,
                     onProgress = { progress ->
-                        viewModelScope.launch { onProgress(progress) }
+                        onProgress(progress)
                     }
                 )
                 val fallbackTargets = imported.unmatchedTracks.filter {

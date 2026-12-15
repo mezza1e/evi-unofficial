@@ -7,9 +7,9 @@ import sys
 
 owner = "mezza1e"
 repo = "evi-unofficial"
-tag_name = "v1.0.17"
-release_title = "Evi Unofficial v1.0.17"
-apk_name = "Evi-Unofficial-1.0.17.apk"
+tag_name = "v1.0.18"
+release_title = "Evi Unofficial v1.0.18"
+apk_name = "Evi-Unofficial-1.0.18.apk"
 apk_path = os.path.join(os.path.dirname(__file__), apk_name)
 
 if not os.path.exists(apk_path):
@@ -47,17 +47,19 @@ headers = {
 }
 
 # 3. Prepare Release Description
-release_body = f"""## 🎵 Evi Unofficial v1.0.17
+release_body = f"""## 🎵 Evi Unofficial v1.0.18
 
-Fixes the Profile **Listening stats** play counter so it displays your true all-time `stats.totalPlays` (e.g., `9,079`) instead of the 30-day capped `5,000` figure, while keeping 30-day activity clearly labeled alongside the daily bar chart.
+Fixes playlist imports getting stuck mid-match (such as stalling around `14/73` for 10+ minutes under rate-limits or heavy multi-artist album bursts) and hands unmatched tracks to on-device `yt-dlp` cleanly without blocking.
 
 ### ✨ What's Fixed:
-- 📊 **All-Time Total Plays on Profile (`Models.kt`, `FriendsAndProfileScreens.kt`)**:
-  - Added `totalPlays` (`likes`, `playlists`, `sharesSent`) to `ProfileStats` and added `ProfileResponse.resolvedTotalPlays`.
-  - Updated the Profile KPI card from `Plays (30d)` (capped at `5,000` by `/api/profile`'s 30-day history query) to **`Total plays`** with comma-formatted counts (`9,079`) and moved the 30-day play/artist summary onto the `Last 30 days activity` chart header.
+- ⚡ **No More Playlist Import Stalls (`PlaylistImporter.kt`, `EviApiClient.kt`, `EviViewModel.kt`)**:
+  - **Pre-matched Fast-Path**: Reuses valid `track.song` catalog matches returned by `/api/import` immediately in `0 ms` instead of re-querying `/api/search` for every track.
+  - **Tamed Artist Catalog Seeding**: Limits background artist seeding to `topSongs` + 2 albums (with 150ms spacing, 10s timeout, and a 4-artist session budget) so multi-artist playlists do not burst 60+ requests at once and trigger Cloudflare/`429` rate limits around track `14`.
+  - **Bounded Retries & Rate-Limit Circuit Breaker**: Caps per-query HTTP `429` waits (`<= 10s`, max `3` attempts instead of `30`), enforces a `15s` per-search timeout, paces search calls politely at `350ms`, and trips a circuit breaker after 3 consecutive rate-limited tracks so remaining tracks fall through to on-device `yt-dlp` instead of stalling for 10+ minutes.
+  - **Strict Ordered Progress**: Dispatches `ImportProgress` sequentially without reordering coroutines.
 
 ### 🔒 Verification:
-- Built and verified via `./gradlew.bat testDebugUnitTest assembleRelease` and visual verification on `JayDroid_API35`.
+- Built and verified via `./gradlew.bat testDebugUnitTest assembleRelease` and live emulator verification on `JayDroid_API35`.
 - **File**: `{apk_name}`
 - **SHA-256 Checksum**:
   `{sha256_hash}`

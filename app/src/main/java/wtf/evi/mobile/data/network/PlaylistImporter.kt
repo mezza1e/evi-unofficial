@@ -23,6 +23,7 @@ import wtf.evi.mobile.data.model.Song
 import java.io.IOException
 import java.text.Normalizer
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.random.Random
@@ -1049,9 +1050,11 @@ object PlaylistImportMatcher {
         onProgress: (completed: Int, total: Int) -> Unit = { _, _ -> },
         concurrency: Int = 2,
         retryPassDelayMs: Long = 3_000L,
-        serverBackoffMs: List<Long> = listOf(2_000L, 5_000L, 10_000L, 20_000L),
-        rateLimitDefaultWaitMs: Long = 5_000L,
-        maxJitterMs: Long = 1_500L,
+        serverBackoffMs: List<Long> = listOf(1_500L, 3_500L),
+        rateLimitDefaultWaitMs: Long = 3_000L,
+        maxRateLimitWaitMs: Long = 10_000L,
+        maxRateLimitAttempts: Int = 3,
+        maxJitterMs: Long = 1_000L,
         pacingDelayMs: Long = 0L,
         forceSearchFn: (suspend (String) -> List<Song>)? = null,
         artistCatalogFn: (suspend (String) -> List<Song>)? = null,
@@ -1064,6 +1067,8 @@ object PlaylistImportMatcher {
         retryPassDelayMs = retryPassDelayMs,
         serverBackoffMs = serverBackoffMs,
         rateLimitDefaultWaitMs = rateLimitDefaultWaitMs,
+        maxRateLimitWaitMs = maxRateLimitWaitMs,
+        maxRateLimitAttempts = maxRateLimitAttempts,
         maxJitterMs = maxJitterMs,
         pacingDelayMs = pacingDelayMs,
         forceSearchFn = forceSearchFn,
@@ -1082,9 +1087,11 @@ object PlaylistImportMatcher {
         onProgress: (completed: Int, total: Int) -> Unit = { _, _ -> },
         concurrency: Int = 2,
         retryPassDelayMs: Long = 3_000L,
-        serverBackoffMs: List<Long> = listOf(2_000L, 5_000L, 10_000L, 20_000L),
-        rateLimitDefaultWaitMs: Long = 5_000L,
-        maxJitterMs: Long = 1_500L,
+        serverBackoffMs: List<Long> = listOf(1_500L, 3_500L),
+        rateLimitDefaultWaitMs: Long = 3_000L,
+        maxRateLimitWaitMs: Long = 10_000L,
+        maxRateLimitAttempts: Int = 3,
+        maxJitterMs: Long = 1_000L,
         pacingDelayMs: Long = 0L,
         forceSearchFn: (suspend (String) -> List<Song>)? = null,
         artistCatalogFn: (suspend (String) -> List<Song>)? = null,
@@ -1099,6 +1106,8 @@ object PlaylistImportMatcher {
         val discoveredCatalog = ArrayList<Song>()
         val discoveredIds = HashSet<String>()
         val fetchedArtistIds = java.util.Collections.synchronizedSet(HashSet<String>())
+        val consecutiveRateLimited = AtomicInteger(0)
+        val rateLimitCooldownTripped = AtomicBoolean(false)
 
         fun addToCatalog(songs: List<Song>) {
             synchronized(catalogLock) {
@@ -1112,6 +1121,7 @@ object PlaylistImportMatcher {
 
         suspend fun seedArtistCatalogIfNeeded(matchedSong: Song) {
             val fetcher = artistCatalogFn ?: return
+            if (rateLimitCooldownTripped.get() || fetchedArtistIds.size >= 4) return
             val artistId = matchedSong.artistId.trim()
             if (artistId.isBlank() || !fetchedArtistIds.add(artistId)) return
             val songs = runCatching { fetcher(artistId) }.getOrDefault(emptyList())
@@ -1123,7 +1133,12 @@ object PlaylistImportMatcher {
             return if (snapshot.isEmpty()) null else bestImportMatch(track, snapshot)
         }
 
-        suspend fun searchWithBackoff(query: String, bypassCache: Boolean): List<Song>? {
+        data class SearchCallResult(
+            val songs: List<Song>? = null,
+            val rateLimited: Boolean = false
+        )
+
+        suspend fun searchWithBackoff(query: String, bypassCache: Boolean): SearchCallResult {
             var rateLimitAttempts = 0
             var serverAttempts = 0
             val runner = if (bypassCache && forceSearchFn != null) forceSearchFn else searchFn
@@ -1132,30 +1147,34 @@ object PlaylistImportMatcher {
                 try {
                     if (pacingDelayMs > 0L) delay(pacingDelayMs)
                     val res = runner(query)
+                    consecutiveRateLimited.set(0)
                     if (res.isNotEmpty()) addToCatalog(res)
-                    return res
+                    return SearchCallResult(songs = res, rateLimited = false)
                 } catch (err: ApiHttpException) {
-                    if (err.code == 429 && rateLimitAttempts < 30) {
-                        rateLimitAttempts++
-                        val baseWait = (err.retryAfterSeconds?.takeIf { it > 0L }?.times(1000L))
-                            ?: rateLimitDefaultWaitMs
-                        val jitter = if (maxJitterMs > 0L) Random.nextLong(maxJitterMs) else 0L
-                        delay(baseWait + jitter)
-                        continue
+                    if (err.code == 429) {
+                        if (rateLimitAttempts < maxRateLimitAttempts) {
+                            rateLimitAttempts++
+                            val rawRetryMs = err.retryAfterSeconds?.takeIf { it > 0L }?.times(1000L)
+                            val baseWait = rawRetryMs?.coerceAtMost(maxRateLimitWaitMs) ?: rateLimitDefaultWaitMs
+                            val jitter = if (maxJitterMs > 0L) Random.nextLong(maxJitterMs) else 0L
+                            delay(baseWait + jitter)
+                            continue
+                        }
+                        return SearchCallResult(songs = null, rateLimited = true)
                     }
                     if (err.code >= 500 && serverAttempts < serverBackoffMs.size) {
                         val jitter = if (maxJitterMs > 0L) Random.nextLong(minOf(1_000L, maxJitterMs)) else 0L
                         delay(serverBackoffMs[serverAttempts++] + jitter)
                         continue
                     }
-                    return null
+                    return SearchCallResult(songs = null, rateLimited = false)
                 } catch (_: IOException) {
                     if (serverAttempts < serverBackoffMs.size) {
                         val jitter = if (maxJitterMs > 0L) Random.nextLong(minOf(1_000L, maxJitterMs)) else 0L
                         delay(serverBackoffMs[serverAttempts++] + jitter)
                         continue
                     }
-                    return null
+                    return SearchCallResult(songs = null, rateLimited = false)
                 }
             }
         }
@@ -1163,6 +1182,19 @@ object PlaylistImportMatcher {
         suspend fun matchSingle(track: ImportedTrack, isRetryPass: Boolean): TrackAttempt {
             checkLocalCatalog(track)?.let { localHit ->
                 return TrackAttempt(localHit, failed = false)
+            }
+
+            // Fast-path valid server pre-matches returned by `/api/import` without extra `/api/search` calls.
+            val preMatched = track.song?.takeIf {
+                it.id.isNotBlank() && it.url.isNotBlank() && scoreMatch(track, it) > 0
+            }
+            if (preMatched != null) {
+                seedArtistCatalogIfNeeded(preMatched)
+                return TrackAttempt(preMatched, failed = false)
+            }
+
+            if (rateLimitCooldownTripped.get()) {
+                return TrackAttempt(song = null, failed = true)
             }
 
             val primaryArtist = track.resolvedArtist
@@ -1196,23 +1228,31 @@ object PlaylistImportMatcher {
             }.distinct().filter { it.isNotBlank() }
 
             var anyNetworkError = false
+            var anyRateLimited = false
             for (q in queries) {
                 val res = searchWithBackoff(q, bypassCache = isRetryPass)
-                if (res == null) {
+                if (res.songs == null) {
                     anyNetworkError = true
+                    if (res.rateLimited) {
+                        anyRateLimited = true
+                        if (consecutiveRateLimited.incrementAndGet() >= 3) {
+                            rateLimitCooldownTripped.set(true)
+                        }
+                        break
+                    }
                     continue
                 }
-                val match = bestImportMatch(track, res)
+                val match = bestImportMatch(track, res.songs)
                 if (match != null) {
                     seedArtistCatalogIfNeeded(match)
                     return TrackAttempt(match, failed = false)
                 }
             }
 
-            val preMatched = track.song?.takeIf { it.id.isNotBlank() && it.url.isNotBlank() }
-            if (preMatched != null) {
-                seedArtistCatalogIfNeeded(preMatched)
-                return TrackAttempt(preMatched, failed = false)
+            val fallbackPreMatched = track.song?.takeIf { it.id.isNotBlank() && it.url.isNotBlank() }
+            if (fallbackPreMatched != null && !anyRateLimited) {
+                seedArtistCatalogIfNeeded(fallbackPreMatched)
+                return TrackAttempt(fallbackPreMatched, failed = false)
             }
             return TrackAttempt(song = null, failed = anyNetworkError)
         }
@@ -1232,7 +1272,7 @@ object PlaylistImportMatcher {
         }
 
         val failedIndices = attempts.indices.filter { attempts[it]?.song == null }
-        if (failedIndices.isNotEmpty()) {
+        if (failedIndices.isNotEmpty() && !rateLimitCooldownTripped.get()) {
             if (retryPassDelayMs > 0L) delay(retryPassDelayMs)
             val retryTotal = failedIndices.size
             val retryDone = AtomicInteger(0)
@@ -1246,7 +1286,7 @@ object PlaylistImportMatcher {
                             val cursor = retryCursor.getAndIncrement()
                             if (cursor >= retryTotal) break
                             val trackIdx = failedIndices[cursor]
-                            if (pacingDelayMs > 0L) delay(pacingDelayMs / 2L)
+                            if (pacingDelayMs > 0L && !rateLimitCooldownTripped.get()) delay(pacingDelayMs / 2L)
                             attempts[trackIdx] = matchSingle(tracks[trackIdx], isRetryPass = true)
                             onRetryProgress(retryDone.incrementAndGet(), retryTotal)
                         }

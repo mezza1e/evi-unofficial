@@ -72,6 +72,14 @@ class EviApiClient(
             .build()
     }
 
+    private val searchHttpClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(20, TimeUnit.SECONDS)
+            .build()
+    }
+
     // Never forward Evi session cookies to third-party domains when resolving shortlinks or public embeds.
     private val externalHttpClient: OkHttpClient by lazy {
         httpClient.newBuilder()
@@ -113,10 +121,13 @@ class EviApiClient(
         synchronized(searchCache) { searchCache.clear() }
     }
 
-    private suspend inline fun <reified T> getJson(pathAndQuery: String): T {
+    private suspend inline fun <reified T> getJson(
+        pathAndQuery: String,
+        client: OkHttpClient = httpClient
+    ): T {
         val url = if (pathAndQuery.startsWith("http")) pathAndQuery else "$baseUrl$pathAndQuery"
         val req = Request.Builder().url(url).get().build()
-        return executeJson(req)
+        return executeJson(req, client)
     }
 
     private suspend inline fun <reified T> postJson(
@@ -200,7 +211,7 @@ class EviApiClient(
             .addQueryParameter("ranked", "1")
             .build()
             .toString()
-        val res = getJson<SearchResponse>(url)
+        val res = getJson<SearchResponse>(url, searchHttpClient)
         synchronized(searchCache) {
             searchCache[q] = res
         }
@@ -221,7 +232,7 @@ class EviApiClient(
             .addQueryParameter("q", trimmed)
             .build()
             .toString()
-        val res = getJson<SearchResponse>(url)
+        val res = getJson<SearchResponse>(url, searchHttpClient)
         if (res.results.isNotEmpty()) {
             synchronized(searchCache) {
                 searchCache[cacheKey] = res
@@ -230,14 +241,16 @@ class EviApiClient(
         return res.results
     }
 
-    /** Loads top tracks and up to 5 albums for a discovered catalog artist to resolve remaining playlist tracks offline. */
+    /** Loads top tracks and up to 2 albums for a discovered catalog artist without flooding upstream. */
     suspend fun getArtistCatalogSongs(artistId: String): List<Song> {
         if (artistId.isBlank()) return emptyList()
         val detail = runCatching { getArtist(artistId) }.getOrNull() ?: return emptyList()
-        val out = ArrayList<Song>(detail.topSongs.size + 40)
+        val out = ArrayList<Song>(detail.topSongs.size + 25)
         out.addAll(detail.topSongs)
-        for (album in detail.albums.take(5)) {
+        val albums = detail.albums.take(2)
+        for ((idx, album) in albums.withIndex()) {
             if (album.id.isBlank()) continue
+            if (idx > 0) kotlinx.coroutines.delay(150L)
             val albumSongs = runCatching { getAlbum(album.id).songs }.getOrDefault(emptyList())
             out.addAll(albumSongs)
         }
@@ -252,7 +265,7 @@ class EviApiClient(
             .addQueryParameter("song_limit", "100")
             .build()
             .toString()
-        val res = getJson<AlbumDetailResponse>(url)
+        val res = getJson<AlbumDetailResponse>(url, searchHttpClient)
         synchronized(albumCache) {
             albumCache[albumId] = res
         }
@@ -267,7 +280,7 @@ class EviApiClient(
             .addQueryParameter("album_limit", "25")
             .build()
             .toString()
-        val res = getJson<ArtistDetailResponse>(url)
+        val res = getJson<ArtistDetailResponse>(url, searchHttpClient)
         synchronized(artistCache) {
             artistCache[artistId] = res
         }
@@ -555,11 +568,12 @@ class EviApiClient(
         soundCloudApiBaseUrl: String = "https://api-v2.soundcloud.com",
         soundCloudWebBaseUrl: String? = null,
         concurrency: Int = 1,
-        retryPassDelayMs: Long = 3_500L,
-        serverBackoffMs: List<Long> = listOf(2_000L, 5_000L, 10_000L, 20_000L),
-        rateLimitDefaultWaitMs: Long = 5_000L,
-        maxJitterMs: Long = 1_500L,
-        pacingDelayMs: Long = if (retryPassDelayMs < 100L) 0L else 650L
+        retryPassDelayMs: Long = 1_500L,
+        serverBackoffMs: List<Long> = listOf(1_500L, 3_500L),
+        rateLimitDefaultWaitMs: Long = 3_000L,
+        maxRateLimitWaitMs: Long = 10_000L,
+        maxJitterMs: Long = 1_000L,
+        pacingDelayMs: Long = if (retryPassDelayMs < 100L) 0L else 350L
     ): ImportMatchResult {
         onProgress(ImportProgress.Reading)
         val canonicalUrl = PlaylistUrlHelper.canonicalizeForImport(rawUrl, ::resolveShortLink)
@@ -679,6 +693,7 @@ class EviApiClient(
             retryPassDelayMs = retryPassDelayMs,
             serverBackoffMs = serverBackoffMs,
             rateLimitDefaultWaitMs = rateLimitDefaultWaitMs,
+            maxRateLimitWaitMs = maxRateLimitWaitMs,
             maxJitterMs = maxJitterMs,
             pacingDelayMs = pacingDelayMs,
             forceSearchFn = { q -> searchForImport(q, bypassCache = true) },

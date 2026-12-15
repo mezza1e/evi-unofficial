@@ -943,4 +943,66 @@ class PlaylistImportTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun tripsRateLimitCircuitBreakerInsteadOfStallingOnPersistent429AndFastPathsPreMatched() = runTest {
+        val searchHits = AtomicInteger(0)
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/api/import") -> {
+                        val tracksJson = (0 until 20).joinToString(",") { idx ->
+                            if (idx == 0) {
+                                """{"title":"PreMatched Hit","artist":"Artist 0","duration":120,"song":{"id":"pre0","title":"PreMatched Hit","artist":"Artist 0","duration":120,"url":"/api/stream/pre0"}}"""
+                            } else {
+                                """{"title":"Track $idx","artist":"Artist $idx","duration":120,"sourceUrl":"https://www.youtube.com/watch?v=vid$idx"}"""
+                            }
+                        }
+                        MockResponse().setResponseCode(200).setBody("""{"name":"Rate Limit Test","tracks":[$tracksJson]}""")
+                    }
+                    path.startsWith("/api/search") -> {
+                        val query = URLDecoder.decode(path.substringAfter("q="), StandardCharsets.UTF_8.name())
+                        val idx = Regex("""Track (\d+)""").find(query)?.groupValues?.get(1)?.toIntOrNull()
+                        val hit = searchHits.incrementAndGet()
+                        if (idx != null && idx < 14) {
+                            MockResponse().setResponseCode(200).setBody(
+                                """{"results":[{"id":"s$idx","title":"Track $idx","artist":"Artist $idx","duration":120,"url":"/api/stream/s$idx"}]}"""
+                            )
+                        } else {
+                            // Persistent HTTP 429 with huge Retry-After header starting at track 14
+                            MockResponse()
+                                .setResponseCode(429)
+                                .addHeader("Retry-After", "120")
+                                .setBody("""{"error":"Rate limit hit #$hit"}""")
+                        }
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val client = newApiClient(baseUrl)
+            val result = client.importPlaylistFromUrl(
+                rawUrl = "https://youtube.com/playlist?list=PLRATELIMIT",
+                retryPassDelayMs = 1L,
+                serverBackoffMs = listOf(1L),
+                rateLimitDefaultWaitMs = 1L,
+                maxRateLimitWaitMs = 5L,
+                maxJitterMs = 0L
+            )
+            // Track 0 fast-pathed (0 /api/search calls), tracks 1..13 matched, tracks 14..19 handed to yt-dlp fallback
+            assertEquals(14, result.matchedSongs.size)
+            assertEquals("pre0", result.matchedSongs.first().id)
+            assertEquals(6, result.unmatchedTracks.size)
+            assertEquals("https://www.youtube.com/watch?v=vid14", result.unmatchedTracks.first().sourceUrl)
+            // Circuit breaker stopped flooding search after 3 rate-limited tracks (14,15,16) instead of retrying all 6 * 30 times
+            assertTrue("Expected bounded search calls <= 30, got ${searchHits.get()}", searchHits.get() <= 30)
+        } finally {
+            server.shutdown()
+        }
+    }
 }
