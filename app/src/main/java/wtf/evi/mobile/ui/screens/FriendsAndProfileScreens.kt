@@ -1489,6 +1489,14 @@ fun ProfileScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        val totalPlays = data.resolvedTotalPlays
+                        val monthPlays = data.listening.month?.plays ?: 0
+                        val monthArtists = data.listening.month?.artists ?: 0
+                        val playsSublabel = when {
+                            monthPlays > 0 && monthPlays != totalPlays -> "${formatCount(monthPlays)} in last 30d"
+                            monthArtists > 0 -> "${formatCount(monthArtists)} ${if (monthArtists == 1) "artist" else "artists"}"
+                            else -> "All-time plays"
+                        }
                         ProfileStatCard(
                             label = "Time listened",
                             value = formatListeningDuration(data.listening.seconds),
@@ -1496,9 +1504,9 @@ fun ProfileScreen(
                             modifier = Modifier.weight(1f)
                         )
                         ProfileStatCard(
-                            label = "Plays (30d)",
-                            value = (data.listening.month?.plays ?: 0).toString(),
-                            sublabel = "${data.listening.month?.artists ?: 0} artists",
+                            label = "Total plays",
+                            value = formatCount(totalPlays),
+                            sublabel = playsSublabel,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -1508,7 +1516,7 @@ fun ProfileScreen(
                     ) {
                         ProfileStatCard(
                             label = "Songs heard",
-                            value = data.stats.uniqueTracks.toString(),
+                            value = formatCount(data.stats.uniqueTracks),
                             sublabel = "Unique tracks",
                             modifier = Modifier.weight(1f)
                         )
@@ -1532,11 +1540,31 @@ fun ProfileScreen(
                             .background(colors.surfaceElevated)
                             .padding(12.dp)
                     ) {
-                        Text(
-                            text = "Last ${dailyBars.size} days activity",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.textSecondary
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Last ${dailyBars.size} days activity",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textSecondary
+                            )
+                            val monthSummaryPlays = data.listening.month?.plays ?: 0
+                            val monthSummaryArtists = data.listening.month?.artists ?: 0
+                            if (monthSummaryPlays > 0) {
+                                val summaryText = if (monthSummaryArtists > 0) {
+                                    "${formatCount(monthSummaryPlays)} plays • ${formatCount(monthSummaryArtists)} ${if (monthSummaryArtists == 1) "artist" else "artists"}"
+                                } else {
+                                    "${formatCount(monthSummaryPlays)} plays"
+                                }
+                                Text(
+                                    text = summaryText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textMuted
+                                )
+                            }
+                        }
                         Spacer(modifier = Modifier.height(10.dp))
                         Row(
                             modifier = Modifier
@@ -1940,6 +1968,9 @@ private fun ProfileStatCard(
         )
     }
 }
+
+private fun formatCount(value: Int): String =
+    java.text.NumberFormat.getIntegerInstance(java.util.Locale.US).format(value.coerceAtLeast(0))
 
 @Composable
 private fun ProfileBadgeChip(

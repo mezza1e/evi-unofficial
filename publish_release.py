@@ -7,9 +7,9 @@ import sys
 
 owner = "mezza1e"
 repo = "evi-unofficial"
-tag_name = "v1.0.16"
-release_title = "Evi Unofficial v1.0.16"
-apk_name = "Evi-Unofficial-1.0.16.apk"
+tag_name = "v1.0.17"
+release_title = "Evi Unofficial v1.0.17"
+apk_name = "Evi-Unofficial-1.0.17.apk"
 apk_path = os.path.join(os.path.dirname(__file__), apk_name)
 
 if not os.path.exists(apk_path):
@@ -47,20 +47,17 @@ headers = {
 }
 
 # 3. Prepare Release Description
-release_body = f"""## 🎵 Evi Unofficial v1.0.16
+release_body = f"""## 🎵 Evi Unofficial v1.0.17
 
-Integrates native on-device `yt-dlp` fallback (`youtubedl-android`) directly inside the Android app so external YouTube, SoundCloud, and Spotify playlists automatically fetch and save unmatched tracks cleanly into your library alongside Evi catalog matches.
+Fixes the Profile **Listening stats** play counter so it displays your true all-time `stats.totalPlays` (e.g., `9,079`) instead of the 30-day capped `5,000` figure, while keeping 30-day activity clearly labeled alongside the daily bar chart.
 
-### ✨ What's New:
-- ⬇️ **On-Device `yt-dlp` Playlist Fallback (`YtDlpFallbackResolver.kt`, `PlaylistImporter.kt`)**:
-  - Any playlist tracks missing from Evi's catalog now retain their exact video/track URL and cover artwork (`YouTubePlaylistParser`, `SoundCloudHtmlParser`)—or fall back to `ytsearch1:`—and are downloaded directly on your Android device cleanly via `youtubedl-android:0.18.1`.
-  - Saves each downloaded `.m4a`/`.webm` audio file and cover thumbnail in content-addressed storage (`LocalTracksStore.importLocalAudioFile`) inside the exact same playlist name so all Evi-matched and `yt-dlp`-fetched tracks unify seamlessly into one playable playlist.
-  - Displays live `"Fetching remaining via yt-dlp (i/N)..."` progress inside the Import dialog, supports instant process cancellation (`destroyProcessById`), and preserves every track downloaded so far.
-- 🔍 **Smarter Unmatched Track Deduplication**:
-  - `PlaylistImportMatcher.matchTracksDetailed` deduplicates duplicate uploads and skips re-downloading variants whose stripped title already matched cleanly on Evi.
+### ✨ What's Fixed:
+- 📊 **All-Time Total Plays on Profile (`Models.kt`, `FriendsAndProfileScreens.kt`)**:
+  - Added `totalPlays` (`likes`, `playlists`, `sharesSent`) to `ProfileStats` and added `ProfileResponse.resolvedTotalPlays`.
+  - Updated the Profile KPI card from `Plays (30d)` (capped at `5,000` by `/api/profile`'s 30-day history query) to **`Total plays`** with comma-formatted counts (`9,079`) and moved the 30-day play/artist summary onto the `Last 30 days activity` chart header.
 
 ### 🔒 Verification:
-- Built and verified via `./gradlew.bat testDebugUnitTest assembleRelease` and end-to-end on-device playlist import testing on `JayDroid_API35`.
+- Built and verified via `./gradlew.bat testDebugUnitTest assembleRelease` and visual verification on `JayDroid_API35`.
 - **File**: `{apk_name}`
 - **SHA-256 Checksum**:
   `{sha256_hash}`

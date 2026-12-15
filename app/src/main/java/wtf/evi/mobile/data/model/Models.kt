@@ -667,7 +667,11 @@ data class FlairsResponse(
 data class ProfileStats(
     val friends: Int = 0,
     val following: Int = 0,
-    val uniqueTracks: Int = 0
+    val uniqueTracks: Int = 0,
+    val totalPlays: Int = 0,
+    val likes: Int = 0,
+    val playlists: Int = 0,
+    val sharesSent: Int = 0
 )
 
 @Serializable
@@ -750,6 +754,13 @@ data class ProfileResponse(
 ) {
     val totalHoursListened: Double
         get() = listening.seconds.coerceAtLeast(0L) / 3600.0
+
+    /** Returns all-time plays from [ProfileStats.totalPlays], falling back to 30-day plays. */
+    val resolvedTotalPlays: Int
+        get() = maxOf(
+            stats.totalPlays,
+            listening.month?.plays ?: 0
+        )
 }
 
 enum class AppTheme(

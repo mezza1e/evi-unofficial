@@ -161,8 +161,8 @@ class ModelsAndApiTest {
             {
               "user": {"id":"u1","username":"alex","displayName":"Alex","code":"ALEX-99"},
               "prefs": {"bio":"Night listener"},
-              "stats": {"friends":12,"following":8,"uniqueTracks":340},
-              "listening": {"seconds":36000,"month":{"plays":215,"artists":42,"daily":[1,5,3]}},
+              "stats": {"friends":12,"following":8,"uniqueTracks":340,"totalPlays":9076},
+              "listening": {"seconds":36000,"month":{"plays":5000,"artists":42,"daily":[1,5,3]}},
               "taste": {
                 "range":"month",
                 "tracks":[{"song":{"id":"s1","title":"Starboy","artist":"The Weeknd","duration":230},"plays":24}],
@@ -175,7 +175,9 @@ class ModelsAndApiTest {
         val profile = json.decodeFromString<ProfileResponse>(profileJson)
         assertEquals(10.0, profile.totalHoursListened, 0.01)
         assertEquals(340, profile.stats.uniqueTracks)
-        assertEquals(215, profile.listening.month?.plays)
+        assertEquals(9076, profile.stats.totalPlays)
+        assertEquals(9076, profile.resolvedTotalPlays)
+        assertEquals(5000, profile.listening.month?.plays)
         assertEquals("Starboy", profile.taste?.tracks?.firstOrNull()?.song?.title)
         assertTrue(profile.viewer.friends)
 
