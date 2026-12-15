@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import wtf.evi.mobile.data.model.Song
@@ -70,13 +71,14 @@ class DownloadStore(context: Context) {
     }
 
     fun updateProgress(songId: String, progress: Float?) {
-        val cur = _downloadProgress.value.toMutableMap()
-        if (progress == null || progress >= 1f) {
-            cur.remove(songId)
-        } else {
-            cur[songId] = progress.coerceIn(0f, 1f)
+        _downloadProgress.update { cur ->
+            if (progress == null || progress >= 1f) {
+                if (!cur.containsKey(songId)) cur else cur - songId
+            } else {
+                val clamped = progress.coerceIn(0f, 1f)
+                if (cur[songId] == clamped) cur else cur + (songId to clamped)
+            }
         }
-        _downloadProgress.value = cur
     }
 
     @Synchronized

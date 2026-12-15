@@ -23,9 +23,12 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
@@ -34,6 +37,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.AlertDialog
@@ -62,7 +66,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -79,6 +85,7 @@ import wtf.evi.mobile.data.model.AudioQuality
 import wtf.evi.mobile.data.model.Playlist
 import wtf.evi.mobile.data.model.Song
 import wtf.evi.mobile.data.model.User
+import wtf.evi.mobile.data.store.LocalTracksStore
 import wtf.evi.mobile.player.PlaybackUiState
 import wtf.evi.mobile.ui.components.AlbumCard
 import wtf.evi.mobile.ui.components.ArtworkImage
@@ -406,6 +413,15 @@ fun ArtistDetailScreen(
     }
 }
 
+internal fun filterSongsByQuery(songs: List<Song>, query: String): List<Song> {
+    val tokens = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (tokens.isEmpty()) return songs
+    return songs.filter { song ->
+        val haystack = "${song.title} ${song.artist} ${song.album}".lowercase()
+        tokens.all { token -> haystack.contains(token) }
+    }
+}
+
 @Composable
 fun SongCollectionDetailScreen(
     title: String,
@@ -430,9 +446,12 @@ fun SongCollectionDetailScreen(
     onRemoveDownloads: (() -> Unit)? = null
 ) {
     val colors = LocalEviColors.current
+    val focusManager = LocalFocusManager.current
     var showRename by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var songToRemoveConfirm by remember { mutableStateOf<Song?>(null) }
+    var searchQuery by remember(title) { mutableStateOf("") }
+    val displayedSongs = remember(songs, searchQuery) { filterSongsByQuery(songs, searchQuery) }
 
     LazyColumn(
         modifier = Modifier
@@ -440,7 +459,7 @@ fun SongCollectionDetailScreen(
             .background(colors.background),
         contentPadding = PaddingValues(bottom = bottomPadding + 20.dp)
     ) {
-        item {
+        item(key = "collection_header") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -498,14 +517,15 @@ fun SongCollectionDetailScreen(
                     Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
                 }
                 Spacer(modifier = Modifier.height(14.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val actionPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                     Button(
-                        onClick = { if (songs.isNotEmpty()) onPlaySongs(songs, 0, false) },
-                        enabled = songs.isNotEmpty(),
+                        onClick = { if (displayedSongs.isNotEmpty()) onPlaySongs(displayedSongs, 0, false) },
+                        enabled = displayedSongs.isNotEmpty(),
                         colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
                         shape = RoundedCornerShape(24.dp),
                         contentPadding = actionPadding
@@ -515,8 +535,8 @@ fun SongCollectionDetailScreen(
                         Text("Play", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                     }
                     OutlinedButton(
-                        onClick = { if (songs.isNotEmpty()) onPlaySongs(songs, 0, true) },
-                        enabled = songs.isNotEmpty(),
+                        onClick = { if (displayedSongs.isNotEmpty()) onPlaySongs(displayedSongs, 0, true) },
+                        enabled = displayedSongs.isNotEmpty(),
                         shape = RoundedCornerShape(24.dp),
                         contentPadding = actionPadding
                     ) {
@@ -525,12 +545,17 @@ fun SongCollectionDetailScreen(
                         Text("Shuffle", color = colors.textPrimary, maxLines = 1, softWrap = false)
                     }
                     if (onDownloadAll != null && songs.isNotEmpty()) {
-                        val allDownloaded = songs.isNotEmpty() && songs.all { downloadedIds.contains(it.id) }
+                        val isOfflineAvailable: (Song) -> Boolean = { song ->
+                            downloadedIds.contains(song.id) || LocalTracksStore.isLocalSong(song)
+                        }
+                        val allDownloaded = songs.all(isOfflineAvailable)
                         val isDownloading = songs.any { downloadProgress.containsKey(it.id) }
+                        val count = songs.count(isOfflineAvailable)
+                        val hasRemovableDownloads = songs.any { downloadedIds.contains(it.id) }
                         OutlinedButton(
                             onClick = {
                                 if (allDownloaded) {
-                                    onRemoveDownloads?.invoke()
+                                    if (hasRemovableDownloads) onRemoveDownloads?.invoke()
                                 } else {
                                     onDownloadAll()
                                 }
@@ -545,7 +570,12 @@ fun SongCollectionDetailScreen(
                                     color = colors.accent
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Downloading...", color = colors.accent, maxLines = 1, softWrap = false)
+                                Text(
+                                    if (songs.size > 1) "Downloading ($count/${songs.size})" else "Downloading...",
+                                    color = colors.accent,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             } else if (allDownloaded) {
                                 Icon(Icons.Rounded.DownloadDone, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -553,11 +583,43 @@ fun SongCollectionDetailScreen(
                             } else {
                                 Icon(Icons.Rounded.Download, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                val count = songs.count { downloadedIds.contains(it.id) }
                                 Text(if (count > 0) "Download ($count/${songs.size})" else "Download", color = colors.textPrimary, maxLines = 1, softWrap = false)
                             }
                         }
                     }
+                }
+                if (songs.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        placeholder = { Text("Search in playlist...", color = colors.textMuted) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = "Search playlist",
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        },
+                        trailingIcon = {
+                            if (searchQuery.isNotBlank()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Clear search",
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() })
+                    )
                 }
                 Spacer(modifier = Modifier.height(10.dp))
             }
@@ -569,15 +631,26 @@ fun SongCollectionDetailScreen(
                     CircularProgressIndicator(color = colors.accent)
                 }
             }
+        } else if (searchQuery.isNotBlank() && displayedSongs.isEmpty()) {
+            item(key = "empty_search_results") {
+                Text(
+                    text = "No songs match \"${searchQuery.trim()}\"",
+                    color = colors.textSecondary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 28.dp)
+                )
+            }
         } else {
-            itemsIndexed(songs, key = { idx, s -> "col_${idx}_${s.id}" }) { idx, song ->
+            itemsIndexed(displayedSongs, key = { idx, s -> "col_${idx}_${s.id}" }) { idx, song ->
                 SongRow(
                     song = song,
                     isCurrent = playbackState.currentSong?.id == song.id,
                     isPlaying = playbackState.isPlaying,
                     isLiked = likedIds.contains(song.id),
-                    isDownloaded = downloadedIds.contains(song.id),
-                    onClick = { onPlaySongs(songs, idx, false) },
+                    isDownloaded = downloadedIds.contains(song.id) || LocalTracksStore.isLocalSong(song),
+                    onClick = { onPlaySongs(displayedSongs, idx, false) },
                     onToggleLike = { onToggleLike(song) },
                     onMoreClick = { onMoreSong(song) },
                     onRemoveClick = if (isEditablePlaylist && onRemoveSong != null) {

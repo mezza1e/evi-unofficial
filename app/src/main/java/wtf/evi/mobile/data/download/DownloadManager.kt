@@ -1,6 +1,8 @@
 package wtf.evi.mobile.data.download
 
 import android.content.Context
+import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -14,6 +16,7 @@ import okhttp3.Request
 import wtf.evi.mobile.data.model.AudioQuality
 import wtf.evi.mobile.data.model.Song
 import wtf.evi.mobile.data.store.DownloadStore
+import wtf.evi.mobile.data.store.LocalTracksStore
 import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentHashMap
 
@@ -27,17 +30,24 @@ class DownloadManager(
     private val activeJobs = ConcurrentHashMap<String, Job>()
 
     fun downloadSong(song: Song, quality: AudioQuality = AudioQuality.HIGH) {
-        if (song.url.startsWith("file://")) return
+        if (LocalTracksStore.isLocalSong(song) || song.url.startsWith("file://")) {
+            downloadStore.updateProgress(song.id, null)
+            return
+        }
         if (downloadStore.isDownloaded(song.id)) return
         if (activeJobs.containsKey(song.id)) return
 
         val job = scope.launch {
-            downloadSemaphore.withPermit {
-                runDownload(song, quality)
+            try {
+                downloadSemaphore.withPermit {
+                    runDownload(song, quality)
+                }
+            } finally {
+                activeJobs.remove(song.id)
+                downloadStore.updateProgress(song.id, null)
             }
         }
         activeJobs[song.id] = job
-        job.invokeOnCompletion { activeJobs.remove(song.id) }
     }
 
     fun downloadSongs(songs: List<Song>, quality: AudioQuality = AudioQuality.HIGH) {
@@ -84,6 +94,7 @@ class DownloadManager(
                 val contentType = response.header("Content-Type")?.lowercase().orEmpty()
                 val isErrorPayload = contentType.contains("text/html") || contentType.contains("application/json")
                 if (!response.isSuccessful || isErrorPayload) {
+                    Log.w("EviDownload", "Rejected HTTP ${response.code} contentType=$contentType for ${song.id} (${song.title})")
                     downloadStore.updateProgress(song.id, null)
                     tempFile.delete()
                     return@withContext
@@ -97,6 +108,7 @@ class DownloadManager(
 
                 val totalBytes = body.contentLength().coerceAtLeast(1L)
                 var bytesRead = 0L
+                var lastReported = 0.05f
 
                 body.byteStream().use { input ->
                     FileOutputStream(tempFile).use { output ->
@@ -106,7 +118,10 @@ class DownloadManager(
                             output.write(buffer, 0, read)
                             bytesRead += read
                             val progress = (bytesRead.toFloat() / totalBytes.toFloat()).coerceIn(0f, 0.95f)
-                            downloadStore.updateProgress(song.id, progress)
+                            if (progress - lastReported >= 0.02f) {
+                                lastReported = progress
+                                downloadStore.updateProgress(song.id, progress)
+                            }
                         }
                         output.flush()
                     }
@@ -120,7 +135,7 @@ class DownloadManager(
 
                 // 2. Download thumbnail
                 val thumbUrl = song.resolvedCoverUrl(256)
-                if (thumbUrl.isNotBlank()) {
+                if (thumbUrl.isNotBlank() && !thumbUrl.startsWith("file://")) {
                     runCatching {
                         val thumbReq = Request.Builder().url(thumbUrl).build()
                         httpClient.newCall(thumbReq).execute().use { tResp ->
@@ -139,10 +154,16 @@ class DownloadManager(
 
                 downloadStore.addDownloadedSong(song)
             } else {
+                Log.w("EviDownload", "Downloaded file invalid/too small for ${song.id} (${song.title})")
                 tempFile.delete()
                 downloadStore.updateProgress(song.id, null)
             }
-        } catch (e: Exception) {
+        } catch (e: CancellationException) {
+            tempFile.delete()
+            downloadStore.updateProgress(song.id, null)
+            throw e
+        } catch (e: Throwable) {
+            Log.w("EviDownload", "Failed downloading ${song.id} (${song.title}): ${e.message}")
             tempFile.delete()
             downloadStore.updateProgress(song.id, null)
         }

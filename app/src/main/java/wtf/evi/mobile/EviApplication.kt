@@ -182,7 +182,8 @@ class AppContainer(context: Context) {
     private val downloadHttpClient: OkHttpClient = httpClient.newBuilder()
         .dispatcher(downloadDispatcher)
         .cache(null)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .callTimeout(75, TimeUnit.SECONDS)
         .build()
 
     val apiClient = EviApiClient(httpClient, cookieJar)

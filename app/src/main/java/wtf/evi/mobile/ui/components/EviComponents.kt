@@ -80,6 +80,7 @@ import wtf.evi.mobile.data.model.Artist
 import wtf.evi.mobile.data.model.EVI_BASE_URL
 import wtf.evi.mobile.data.model.Playlist
 import wtf.evi.mobile.data.model.Song
+import wtf.evi.mobile.data.store.LocalTracksStore
 import wtf.evi.mobile.ui.theme.LocalEviColors
 
 @Composable
@@ -249,7 +250,7 @@ fun SongRow(
             )
             Spacer(modifier = Modifier.height(2.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (isDownloaded) {
+                if (isDownloaded || LocalTracksStore.isLocalSong(song)) {
                     Icon(
                         imageVector = Icons.Rounded.DownloadDone,
                         contentDescription = "Downloaded",
@@ -504,7 +505,15 @@ fun SongOptionsSheet(
                 label = "Add to queue",
                 onClick = { onAddToQueue(); onDismiss() }
             )
-            if (isDownloading) {
+            val isLocalTrack = LocalTracksStore.isLocalSong(song)
+            if (isLocalTrack) {
+                SheetActionItem(
+                    icon = Icons.Rounded.DownloadDone,
+                    label = "Saved locally on device",
+                    iconTint = colors.accent,
+                    onClick = onDismiss
+                )
+            } else if (isDownloading) {
                 SheetActionItem(
                     icon = Icons.Rounded.Downloading,
                     label = "Downloading for offline listening...",

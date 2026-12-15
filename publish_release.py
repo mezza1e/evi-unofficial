@@ -7,9 +7,9 @@ import sys
 
 owner = "mezza1e"
 repo = "evi-unofficial"
-tag_name = "v1.0.20"
-release_title = "Evi Unofficial v1.0.20"
-apk_name = "Evi-Unofficial-1.0.20.apk"
+tag_name = "v1.0.21"
+release_title = "Evi Unofficial v1.0.21"
+apk_name = "Evi-Unofficial-1.0.21.apk"
 apk_path = os.path.join(os.path.dirname(__file__), apk_name)
 
 if not os.path.exists(apk_path):
@@ -47,22 +47,20 @@ headers = {
 }
 
 # 3. Prepare Release Description
-release_body = f"""## 🎵 Evi Unofficial v1.0.20
+release_body = f"""## 🎵 Evi Unofficial v1.0.21
 
-Combines all compatible playlist import and offline download speedups to cut end-to-end import and caching time.
+Fixes offline download progress getting stuck on playlists with YouTube-imported tracks and adds live instant search inside playlists.
 
-### ✨ What's Faster:
-- 🚀 **4x Parallel `yt-dlp` Fallback Workers (`EviApplication.kt`, `YtDlpFallbackResolver.kt`)**:
-  - Scales on-device `yt-dlp` fallback extraction up to **4 parallel workers** (`minOf(4, fallbackTargets.size)`) with per-track timeout isolation (`75s` watchdog) so a stalled video cleanly reports unavailable instead of aborting the whole import.
-  - Pre-warms `YoutubeDL` before dispatching workers and uses a `15s` cookieless cover-fetch client + thread-safe `libraryPublishLock`.
-- ⏱️ **24-Hour `yt-dlp` Update Cache**:
-  - Persists `last_ytdlp_update_ms` in `SharedPreferences` (`evi_ytdlp_prefs`) to skip the ~10–15s update check on every subsequent import while still refreshing daily or on extractor failure.
-- ⚡ **Faster Catalog Matching & Offline Caching (`EviApiClient.kt`, `PlaylistImporter.kt`, `DownloadManager.kt`)**:
-  - Bumps Pass-1 (`concurrency = 2`, `200ms` pacing, `800ms` Pass-2 retry delay) and Pass-2 catalog matching (`2` workers) alongside our `429` circuit breaker.
-  - Increases offline playlist `DownloadManager` concurrency to **6 parallel workers** (`32 KB` stream buffer) and cleanly skips local `file://` tracks.
+### ✨ What's Fixed & Improved:
+- ⬇️ **Reliable Offline Downloads for Imported YouTube & Evi Playlists (`DownloadStore.kt`, `DownloadManager.kt`, `DetailScreens.kt`, `EviComponents.kt`)**:
+  - Made `_downloadProgress` updates atomic via `StateFlow.update {{}}` so 6 parallel download workers never overwrite each other's cleanup and leave `"Downloading..."` spinning indefinitely.
+  - Added guaranteed `finally` progress cleanup + finite `75s` `callTimeout` (`25s` `readTimeout`) on `downloadHttpClient`.
+  - Recognizes on-device YouTube (`yt-dlp`) and imported MP3 tracks (`LocalTracksStore.isLocalSong`) as already stored offline across playlist progress counts, checkmarks, and 3-dot track menus (`Saved locally on device`), so playlists show live `Downloading (X/Y)` progress and transition cleanly to `Downloaded`.
+- 🔍 **Instant Live In-Playlist Search (`DetailScreens.kt`)**:
+  - Added a live `"Search in playlist..."` filter bar inside playlists, Liked Songs, Downloaded Songs, and mixes that filters tracks by title, artist, or album on every keystroke without pressing Enter.
 
 ### 🔒 Verification:
-- Built and verified via `./gradlew.bat testDebugUnitTest assembleRelease` and live end-to-end speed verification on `JayDroid_API35`.
+- Built and verified via `./gradlew.bat testDebugUnitTest assembleRelease` and live end-to-end UI testing on `JayDroid_API35`.
 - **File**: `{apk_name}`
 - **SHA-256 Checksum**:
   `{sha256_hash}`
