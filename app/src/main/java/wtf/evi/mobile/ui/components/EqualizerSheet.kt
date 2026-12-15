@@ -172,7 +172,7 @@ fun EqualizerBottomSheet(
             ) {
                 for (b in 0 until 5) {
                     val weight = currentBands.getOrElse(b) { 0f }.coerceIn(-1f, 1f)
-                    val dbValue = (weight * 10f).roundToInt()
+                    val dbValue = (weight * 12f).roundToInt()
                     val dbText = if (dbValue > 0) "+$dbValue dB" else "$dbValue dB"
 
                     Column(modifier = Modifier.fillMaxWidth()) {

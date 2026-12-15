@@ -1,5 +1,6 @@
 package wtf.evi.mobile.player
 
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
@@ -10,10 +11,12 @@ import wtf.evi.mobile.data.model.AppSettings
 import wtf.evi.mobile.data.model.EqPreset
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -91,11 +94,26 @@ class EviEqualizerAudioProcessor : BaseAudioProcessor() {
         }
     }
 
+    data class ProcessingStats(
+        val configuredSampleRate: Int = 0,
+        val configuredChannels: Int = 0,
+        val configuredEncoding: Int = 0,
+        val processedBuffers: Long = 0L,
+        val activeProcessedBuffers: Long = 0L,
+        val lastInputRms: Double = 0.0,
+        val lastOutputRms: Double = 0.0
+    )
+
     private val targetParams = AtomicReference(EqualizerParams())
     private var appliedParams: EqualizerParams = EqualizerParams()
+    private val processedBufferCount = AtomicLong(0L)
+    private val activeProcessedBufferCount = AtomicLong(0L)
+    @Volatile
+    private var lastStats = ProcessingStats()
 
-    // Biquad stages: 0..4 are peaking EQ bands, stage 5 is low-shelf bass boost
+    // Biquad stages: 0 (Low-Shelf 105 Hz), 1..3 (Wide Peaking), 4 (High-Shelf 6.2 kHz), 5 (Bass Boost 120 Hz)
     private val stageCoeffs = Array(TOTAL_STAGES) { BiquadCoeffs.IDENTITY }
+    private var preampLinear: Double = 1.0
     private var channelStates: Array<Array<BiquadState>> = emptyArray()
 
     fun updateSettings(settings: AppSettings) {
@@ -119,13 +137,26 @@ class EviEqualizerAudioProcessor : BaseAudioProcessor() {
 
     fun currentParams(): EqualizerParams = targetParams.get()
 
+    fun currentStats(): ProcessingStats = lastStats
+
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
         val encoding = inputAudioFormat.encoding
         if (encoding != C.ENCODING_PCM_16BIT && encoding != C.ENCODING_PCM_FLOAT) {
+            runCatching {
+                Log.w(TAG, "Unsupported PCM encoding=$encoding rate=${inputAudioFormat.sampleRate} ch=${inputAudioFormat.channelCount}")
+            }
             return AudioFormat.NOT_SET
         }
         if (inputAudioFormat.channelCount <= 0 || inputAudioFormat.sampleRate <= 0) {
             return AudioFormat.NOT_SET
+        }
+        lastStats = lastStats.copy(
+            configuredSampleRate = inputAudioFormat.sampleRate,
+            configuredChannels = inputAudioFormat.channelCount,
+            configuredEncoding = encoding
+        )
+        runCatching {
+            Log.i(TAG, "onConfigure rate=${inputAudioFormat.sampleRate} ch=${inputAudioFormat.channelCount} enc=$encoding")
         }
         return inputAudioFormat
     }
@@ -165,8 +196,13 @@ class EviEqualizerAudioProcessor : BaseAudioProcessor() {
         out.order(ByteOrder.LITTLE_ENDIAN)
         val channels = inputAudioFormat.channelCount.coerceAtLeast(1)
         val encoding = inputAudioFormat.encoding
+        val totalCount = processedBufferCount.incrementAndGet()
         val applyStereoWidth = channels == 2 && params.virtualizerStrength >= 0.01f
-        val widthGain = 1.0 + 0.55 * params.virtualizerStrength.toDouble()
+        val midGain = if (applyStereoWidth) 1.0 - 0.16 * params.virtualizerStrength.toDouble() else 1.0
+        val widthGain = 1.0 + 1.45 * params.virtualizerStrength.toDouble()
+        var inSqSum = 0.0
+        var outSqSum = 0.0
+        var sampleCount = 0
 
         if (encoding == C.ENCODING_PCM_16BIT) {
             val frameCount = remaining / (2 * channels)
@@ -174,12 +210,15 @@ class EviEqualizerAudioProcessor : BaseAudioProcessor() {
                 for (f in 0 until frameCount) {
                     val lIn = orderInput.getShort().toDouble() / 32768.0
                     val rIn = orderInput.getShort().toDouble() / 32768.0
+                    inSqSum += lIn * lIn + rIn * rIn
+                    sampleCount += 2
                     var l = processChannelStages(lIn, 0)
                     var r = processChannelStages(rIn, 1)
-                    val mid = 0.5 * (l + r)
+                    val mid = 0.5 * (l + r) * midGain
                     val side = 0.5 * (l - r) * widthGain
                     l = softLimit(mid + side)
                     r = softLimit(mid - side)
+                    outSqSum += l * l + r * r
                     out.putShort((l * 32767.0).toInt().coerceIn(-32768, 32767).toShort())
                     out.putShort((r * 32767.0).toInt().coerceIn(-32768, 32767).toShort())
                 }
@@ -187,7 +226,10 @@ class EviEqualizerAudioProcessor : BaseAudioProcessor() {
                 for (f in 0 until frameCount) {
                     for (ch in 0 until channels) {
                         val s = orderInput.getShort().toDouble() / 32768.0
+                        inSqSum += s * s
+                        sampleCount++
                         val processed = softLimit(processChannelStages(s, ch))
+                        outSqSum += processed * processed
                         out.putShort((processed * 32767.0).toInt().coerceIn(-32768, 32767).toShort())
                     }
                 }
@@ -204,12 +246,15 @@ class EviEqualizerAudioProcessor : BaseAudioProcessor() {
                 for (f in 0 until frameCount) {
                     val lIn = sanitizeSample(orderInput.getFloat().toDouble())
                     val rIn = sanitizeSample(orderInput.getFloat().toDouble())
+                    inSqSum += lIn * lIn + rIn * rIn
+                    sampleCount += 2
                     var l = processChannelStages(lIn, 0)
                     var r = processChannelStages(rIn, 1)
-                    val mid = 0.5 * (l + r)
+                    val mid = 0.5 * (l + r) * midGain
                     val side = 0.5 * (l - r) * widthGain
                     l = softLimit(mid + side)
                     r = softLimit(mid - side)
+                    outSqSum += l * l + r * r
                     out.putFloat(l.toFloat())
                     out.putFloat(r.toFloat())
                 }
@@ -217,7 +262,10 @@ class EviEqualizerAudioProcessor : BaseAudioProcessor() {
                 for (f in 0 until frameCount) {
                     for (ch in 0 until channels) {
                         val s = sanitizeSample(orderInput.getFloat().toDouble())
+                        inSqSum += s * s
+                        sampleCount++
                         val processed = softLimit(processChannelStages(s, ch))
+                        outSqSum += processed * processed
                         out.putFloat(processed.toFloat())
                     }
                 }
@@ -230,11 +278,37 @@ class EviEqualizerAudioProcessor : BaseAudioProcessor() {
             out.put(inputBuffer)
         }
 
+        val activeCount = activeProcessedBufferCount.incrementAndGet()
+        if (sampleCount > 0) {
+            val inRms = sqrt(inSqSum / sampleCount)
+            val outRms = sqrt(outSqSum / sampleCount)
+            lastStats = lastStats.copy(
+                processedBuffers = totalCount,
+                activeProcessedBuffers = activeCount,
+                lastInputRms = inRms,
+                lastOutputRms = outRms
+            )
+            if (activeCount == 1L || activeCount % 250L == 0L) {
+                runCatching {
+                    Log.i(
+                        TAG,
+                        "EQ active #$activeCount: rate=${inputAudioFormat.sampleRate} ch=$channels inRms=%.4f outRms=%.4f bands=${params.bandGainsDb.joinToString(",") { "%.1f".format(it) }} bass=%.2f virt=%.2f preamp=%.2f".format(
+                            inRms,
+                            outRms,
+                            params.bassBoostStrength,
+                            params.virtualizerStrength,
+                            preampLinear
+                        )
+                    )
+                }
+            }
+        }
+
         out.flip()
     }
 
     private fun processChannelStages(sample: Double, channel: Int): Double {
-        var acc = sample
+        var acc = sample * preampLinear
         val chStates = channelStates[channel]
         for (stage in 0 until TOTAL_STAGES) {
             val c = stageCoeffs[stage]
@@ -264,41 +338,69 @@ class EviEqualizerAudioProcessor : BaseAudioProcessor() {
         appliedParams = params.copy(bandGainsDb = params.bandGainsDb.copyOf())
 
         if (params.isUnityBypass) {
+            preampLinear = 1.0
             for (i in stageCoeffs.indices) stageCoeffs[i] = BiquadCoeffs.IDENTITY
             if (!wasBypassed || force) resetFilterStates()
             return
         }
 
+        // Musical 5-band topology:
+        // Band 0 (60 Hz slider) -> 105 Hz Low-Shelf so sub-bass & kick punch shift unmistakably
+        // Bands 1..3 -> Wide peaking EQ (Q = 0.72) overlapping cleanly across bass, mids, presence
+        // Band 4 (14 kHz slider) -> 6.2 kHz High-Shelf so air/brightness/cymbals shift across all speakers & BT codecs
+        var maxPositiveBoostDb = 0.0
         for (band in 0 until BAND_COUNT) {
             val gainDb = params.bandGainsDb[band].toDouble()
-            stageCoeffs[band] = if (abs(gainDb) < 0.05) {
-                BiquadCoeffs.IDENTITY
-            } else {
-                designPeakingEq(BAND_FREQS_HZ[band], fs, Q_PEAK, gainDb)
+            if (gainDb > maxPositiveBoostDb) maxPositiveBoostDb = gainDb
+            stageCoeffs[band] = when {
+                abs(gainDb) < 0.05 -> BiquadCoeffs.IDENTITY
+                band == 0 -> designLowShelf(SUB_SHELF_HZ, fs, SLOPE_SHELF, gainDb)
+                band == BAND_COUNT - 1 -> designHighShelf(AIR_SHELF_HZ, fs, SLOPE_SHELF, gainDb)
+                else -> designPeakingEq(BAND_FREQS_HZ[band], fs, Q_PEAK, gainDb)
             }
         }
 
         val bassDb = params.bassBoostStrength.toDouble() * MAX_BASS_BOOST_DB
+        if (bassDb > 0.05) {
+            val effectiveLowBoost = max(params.bandGainsDb[0].toDouble(), 0.0) + bassDb
+            if (effectiveLowBoost > maxPositiveBoostDb) maxPositiveBoostDb = effectiveLowBoost
+        }
         stageCoeffs[BAND_COUNT] = if (bassDb < 0.05) {
             BiquadCoeffs.IDENTITY
         } else {
-            designLowShelf(BASS_SHELF_HZ, fs, SLOPE_SHELF, bassDb)
+            designLowShelf(BASS_BOOST_SHELF_HZ, fs, SLOPE_BASS_BOOST, bassDb)
         }
+
+        // Apply clean frequency-selective shelves & wide peaking stages; soft-knee limiter handles peaks >= 0.88
+        preampLinear = 1.0
 
         if (wasBypassed || force) {
             resetFilterStates()
         }
+        runCatching {
+            Log.i(
+                TAG,
+                "recomputeCoeffs fs=${fs.toInt()} gains=${params.bandGainsDb.joinToString(",") { "%.1f".format(it) }} bassDb=%.1f virt=%.2f".format(
+                    bassDb,
+                    params.virtualizerStrength
+                )
+            )
+        }
     }
 
     companion object {
+        private const val TAG = "EviEQ"
         const val BAND_COUNT = 5
         private const val TOTAL_STAGES = BAND_COUNT + 1
-        private const val MAX_BAND_DB = 10f
-        private const val MAX_BASS_BOOST_DB = 9.0
-        private val BAND_FREQS_HZ = doubleArrayOf(60.0, 230.0, 910.0, 3600.0, 14000.0)
-        private const val BASS_SHELF_HZ = 95.0
-        private const val Q_PEAK = 1.2
-        private const val SLOPE_SHELF = 0.85
+        private const val MAX_BAND_DB = 12f
+        private const val MAX_BASS_BOOST_DB = 12.0
+        private val BAND_FREQS_HZ = doubleArrayOf(60.0, 240.0, 920.0, 3300.0, 14000.0)
+        private const val SUB_SHELF_HZ = 135.0
+        private const val AIR_SHELF_HZ = 6000.0
+        private const val BASS_BOOST_SHELF_HZ = 135.0
+        private const val Q_PEAK = 0.72
+        private const val SLOPE_SHELF = 0.76
+        private const val SLOPE_BASS_BOOST = 0.78
 
         internal fun sanitizeSample(v: Double): Double =
             if (v.isFinite()) v.coerceIn(-4.0, 4.0) else 0.0
@@ -344,6 +446,25 @@ class EviEqualizerAudioProcessor : BaseAudioProcessor() {
             val a0 = (a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha
             val a1 = -2.0 * ((a - 1.0) + (a + 1.0) * cosW0)
             val a2 = (a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha
+
+            return BiquadCoeffs(b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
+        }
+
+        internal fun designHighShelf(freqHz: Double, sampleRateHz: Double, slope: Double, gainDb: Double): BiquadCoeffs {
+            val safeFreq = freqHz.coerceIn(20.0, sampleRateHz * 0.44)
+            val a = 10.0.pow(gainDb / 40.0)
+            val w0 = 2.0 * PI * safeFreq / sampleRateHz
+            val cosW0 = cos(w0)
+            val sinW0 = sin(w0)
+            val alpha = sinW0 / 2.0 * sqrt((a + 1.0 / a) * (1.0 / slope - 1.0) + 2.0)
+            val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
+
+            val b0 = a * ((a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha)
+            val b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cosW0)
+            val b2 = a * ((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha)
+            val a0 = (a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha
+            val a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cosW0)
+            val a2 = (a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha
 
             return BiquadCoeffs(b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
         }

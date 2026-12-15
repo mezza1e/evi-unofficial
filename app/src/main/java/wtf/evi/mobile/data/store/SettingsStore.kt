@@ -23,6 +23,9 @@ class SettingsStore(context: Context) {
     private val _settings = MutableStateFlow(load())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
+    @Volatile
+    var onSettingsUpdated: ((AppSettings) -> Unit)? = null
+
     private fun load(): AppSettings {
         val raw = prefs.getString(KEY_SETTINGS, null) ?: return AppSettings()
         return runCatching { json.decodeFromString<AppSettings>(raw) }.getOrDefault(AppSettings())
@@ -31,6 +34,7 @@ class SettingsStore(context: Context) {
     private fun update(transform: (AppSettings) -> AppSettings) {
         val next = transform(_settings.value)
         _settings.value = next
+        onSettingsUpdated?.invoke(next)
         prefs.edit().putString(KEY_SETTINGS, json.encodeToString(next)).apply()
     }
 

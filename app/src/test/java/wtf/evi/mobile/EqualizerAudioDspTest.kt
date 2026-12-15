@@ -369,6 +369,43 @@ class EqualizerAudioDspTest {
     }
 
     @Test
+    fun fullMixMusicSignal_showsStrongAudibleSpectralShiftAcrossBandsAndPresets() {
+        // Test realistic speakers/earbuds range (85 Hz kick/bass, 920 Hz vocals, 7.5 kHz air/treble)
+        val bassKick = synthesizeSinePcm16Stereo(freqHz = 85.0, frames = 24_000, amplitude = 0.28)
+        val midVocal = synthesizeSinePcm16Stereo(freqHz = 920.0, frames = 24_000, amplitude = 0.28)
+        val highAir = synthesizeSinePcm16Stereo(freqHz = 7_500.0, frames = 24_000, amplitude = 0.28)
+
+        // Slider 0 (Low-Shelf) must strongly move 85 Hz bass/kick punch
+        processor.updateSettings(AppSettings(eqEnabled = true, eqPreset = EqPreset.CUSTOM, customEqBands = listOf(1f, 0f, 0f, 0f, 0f)))
+        val lowBoost = steadyLeftChannelRms(processPcm16(processor, bassKick))
+        processor.updateSettings(AppSettings(eqEnabled = true, eqPreset = EqPreset.CUSTOM, customEqBands = listOf(-1f, 0f, 0f, 0f, 0f)))
+        val lowCut = steadyLeftChannelRms(processPcm16(processor, bassKick))
+        val lowContrastDb = 20.0 * log10(lowBoost / lowCut)
+        assertTrue("Slider 0 (-12..+12 dB) must change 85 Hz bass by >= 14 dB, got $lowContrastDb dB", lowContrastDb >= 14.0)
+
+        // Slider 4 (High-Shelf) must strongly move 7.5 kHz air/treble (audible on phone speakers & BT!)
+        processor.updateSettings(AppSettings(eqEnabled = true, eqPreset = EqPreset.CUSTOM, customEqBands = listOf(0f, 0f, 0f, 0f, 1f)))
+        val airBoost = steadyLeftChannelRms(processPcm16(processor, highAir))
+        processor.updateSettings(AppSettings(eqEnabled = true, eqPreset = EqPreset.CUSTOM, customEqBands = listOf(0f, 0f, 0f, 0f, -1f)))
+        val airCut = steadyLeftChannelRms(processPcm16(processor, highAir))
+        val airContrastDb = 20.0 * log10(airBoost / airCut)
+        assertTrue("Slider 4 (-12..+12 dB) must change 7.5 kHz treble by >= 14 dB, got $airContrastDb dB", airContrastDb >= 14.0)
+
+        // Bass Boost preset vs Vocal preset must separate low bass vs midrange dramatically
+        processor.updateSettings(AppSettings(eqEnabled = true, eqPreset = EqPreset.BASS_BOOST, bassBoostStrength = 0.8f))
+        val bbLow = steadyLeftChannelRms(processPcm16(processor, bassKick))
+        val bbMid = steadyLeftChannelRms(processPcm16(processor, midVocal))
+        processor.updateSettings(AppSettings(eqEnabled = true, eqPreset = EqPreset.VOCAL, bassBoostStrength = 0f))
+        val vocLow = steadyLeftChannelRms(processPcm16(processor, bassKick))
+        val vocMid = steadyLeftChannelRms(processPcm16(processor, midVocal))
+
+        val bassVsVocLowDb = 20.0 * log10(bbLow / vocLow)
+        val vocVsBassMidDb = 20.0 * log10(vocMid / bbMid)
+        assertTrue("Bass boost must beat Vocal at 85 Hz by >= 8 dB, got $bassVsVocLowDb dB", bassVsVocLowDb >= 8.0)
+        assertTrue("Vocal must beat Bass boost at 920 Hz by >= 6 dB, got $vocVsBassMidDb dB", vocVsBassMidDb >= 6.0)
+    }
+
+    @Test
     fun playbackServiceWithEqualizerAudioProcessor_transitionsTracksCleanlyWhenEqChangesMidPlayback() {
         val ctx = ApplicationProvider.getApplicationContext<EviApplication>()
         ctx.container.playbackStateStore.clear(forceCommit = true)
@@ -393,9 +430,23 @@ class EqualizerAudioDspTest {
                 16_384,
                 16_384,
                 object : ShadowMediaCodec.CodecConfig.Codec {
+                    private var frameIdx = 0L
+
                     override fun process(input: ByteBuffer, output: ByteBuffer) {
-                        val toWrite = minOf(input.remaining().coerceAtLeast(4096), output.remaining())
-                        output.put(ByteArray(toWrite))
+                        val requestedBytes = minOf(input.remaining().coerceAtLeast(4096), output.remaining())
+                        val framesToWrite = requestedBytes / 4
+                        val bb = ByteBuffer.allocate(framesToWrite * 4).order(ByteOrder.LITTLE_ENDIAN)
+                        for (i in 0 until framesToWrite) {
+                            val s = (
+                                0.16 * sin(2.0 * PI * 90.0 * frameIdx / 44_100.0) +
+                                    0.12 * sin(2.0 * PI * 3300.0 * frameIdx / 44_100.0)
+                                ) * 32767.0
+                            val sample = s.toInt().coerceIn(-32768, 32767).toShort()
+                            bb.putShort(sample)
+                            bb.putShort(sample)
+                            frameIdx++
+                        }
+                        output.put(bb.array())
                     }
 
                     override fun onConfigured(
@@ -460,6 +511,24 @@ class EqualizerAudioDspTest {
             shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(50))
             assertTrue(ctx.container.equalizerProcessor.currentParams().enabled)
             assertNotEquals(0f, ctx.container.equalizerProcessor.currentParams().bandGainsDb[0], 0.01f)
+
+            repeat(50) {
+                shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(40))
+                if (ctx.container.equalizerProcessor.currentStats().activeProcessedBuffers > 0L) return@repeat
+                Thread.sleep(10)
+            }
+            val activeStats = ctx.container.equalizerProcessor.currentStats()
+            assertTrue(
+                "EviPlaybackService DefaultAudioSink must feed real PCM buffers into EviEqualizerAudioProcessor (stats=$activeStats)",
+                activeStats.activeProcessedBuffers > 0L
+            )
+            assertTrue("Input PCM RMS from decoder must be non-zero (${activeStats.lastInputRms})", activeStats.lastInputRms > 0.05)
+            assertNotEquals(
+                "Equalizer must measurably transform decoded PCM amplitude inside EviPlaybackService",
+                activeStats.lastInputRms,
+                activeStats.lastOutputRms,
+                0.01
+            )
 
             controller.playAtQueueIndex(1)
             repeat(40) {

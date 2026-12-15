@@ -7,9 +7,9 @@ import sys
 
 owner = "mezza1e"
 repo = "evi-unofficial"
-tag_name = "v1.0.22"
-release_title = "Evi Unofficial v1.0.22"
-apk_name = "Evi-Unofficial-1.0.22.apk"
+tag_name = "v1.0.23"
+release_title = "Evi Unofficial v1.0.23"
+apk_name = "Evi-Unofficial-1.0.23.apk"
 apk_path = os.path.join(os.path.dirname(__file__), apk_name)
 
 if not os.path.exists(apk_path):
@@ -47,27 +47,18 @@ headers = {
 }
 
 # 3. Prepare Release Description
-release_body = f"""## 🎵 Evi Unofficial v1.0.22
+release_body = f"""## 🎵 Evi Unofficial v1.0.23
 
-Major quality-of-life, social, badge icon, and pure-PCM Equalizer update.
+Equalizer DSP & audibility upgrade on top of v1.0.22.
 
 ### ✨ What's New & Fixed:
-- 🎚️ **Safe Pure-PCM Software Equalizer (`EviEqualizerAudioProcessor.kt`, `EqualizerSheet.kt`)**:
-  - Restores the 5-band Equalizer (`60 Hz`–`14 kHz`), 15 presets, Bass Boost low-shelf filter, and Surround stereo width directly in Media3's software PCM `AudioProcessor` pipeline — with zero Android `AudioEffect` HAL hooks and soft-knee headroom limiting so rapid track skips and high boosts never mute or screech.
-- 🎧 **Friend "Listen Along" + Idle/Yellow Profile Fix (`EviApplication.kt`, `FriendsAndProfileScreens.kt`, `MiniPlayer.kt`, `NowPlayingSheet.kt`)**:
-  - Added **Listen Along** from both the Friends tab and Friend Profiles to follow what a friend is listening to live across automatic song changes (with a live MiniPlayer & Now Playing indicator + Stop toggle).
-  - Fixed friend profiles so both green (`online`) and yellow (`idle`) friends show their active listening card and Listen / Listen Along options consistently.
-- 🔄 **Home & Friends Pull-to-Refresh (`MainScreens.kt`, `FriendsAndProfileScreens.kt`)**:
-  - Swipe down to refresh on both the Home screen and Friends screen just like Profiles.
-- 📋 **Press-and-Hold Library Management (`MainScreens.kt`, `EviComponents.kt`)**:
-  - Press and hold Liked Songs, Downloaded Songs, or any playlist in Library to Play, Shuffle, Queue, Download/Remove offline copies, Rename, or Delete.
-- 🏅 **Official Evi Badge Vectors (`OfficialBadgeIcons.kt`) & Profile Polish (`FriendsAndProfileScreens.kt`, `DetailScreens.kt`)**:
-  - Replaced generic badge icons with exact vector paths from the official Evi desktop client.
-  - Moved `Top songs` play counts cleanly onto the right side of each song row instead of underneath.
-  - Added **Show repeat plays in Recently Played** toggle in Settings (turned **OFF by default** so repeating a song doesn't spam Profile Recently Played).
+- 🎚️ **Stronger, Audible 5-Band Shelving & Wide-Q Equalizer (`EviEqualizerAudioProcessor.kt`, `EqualizerSheet.kt`, `SettingsStore.kt`)**:
+  - Upgraded the `60 Hz` band to a **135 Hz Low-Shelf** (`±12 dB`) and the `14 kHz` band to a **6.0 kHz High-Shelf** (`±12 dB`) so bass punch and treble air changes are unmistakably audible on phone speakers, Bluetooth codecs, and headphones alike.
+  - Widened inner bands (`240 Hz`, `920 Hz`, `3.3 kHz`) from `Q = 1.2` to musical `Q = 0.72` so there are no dead spectral gaps, boosted `Bass Boost` (`135 Hz` low-shelf up to `+12 dB`), strengthened `Surround Virtualizer` M/S stereo width (`2.45x` side gain), and wired **synchronous** `SettingsStore` updates straight into `EviEqualizerAudioProcessor` with zero coroutine scheduling lag.
+  - Updated Equalizer slider dB readouts (`±12 dB`) to match the DSP stage gain cleanly.
 
 ### 🔒 Verification:
-- Verified via `./gradlew.bat testDebugUnitTest --rerun-tasks assembleRelease` (including multi-frequency DSP energy/bypass/clipping/stress tests in `EqualizerAudioDspTest.kt`) and live UI testing on `JayDroid_API35`.
+- Verified via `./gradlew.bat testDebugUnitTest --rerun-tasks assembleRelease` (`EqualizerAudioDspTest.kt` + end-to-end `EviPlaybackService` real PCM delta checks) and live playback DSP telemetry on `JayDroid_API35`.
 - **File**: `{apk_name}`
 - **SHA-256 Checksum**:
   `{sha256_hash}`

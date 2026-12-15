@@ -206,6 +206,9 @@ class AppContainer(context: Context) {
 
     init {
         equalizerProcessor.updateSettings(settingsStore.settings.value)
+        settingsStore.onSettingsUpdated = { updated ->
+            equalizerProcessor.updateSettings(updated)
+        }
         appScope.launch {
             settingsStore.settings.collectLatest { updated ->
                 equalizerProcessor.updateSettings(updated)
