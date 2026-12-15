@@ -567,13 +567,13 @@ class EviApiClient(
         youtubePlaylistBaseUrl: String = "https://www.youtube.com",
         soundCloudApiBaseUrl: String = "https://api-v2.soundcloud.com",
         soundCloudWebBaseUrl: String? = null,
-        concurrency: Int = 1,
-        retryPassDelayMs: Long = 1_500L,
+        concurrency: Int = 2,
+        retryPassDelayMs: Long = 800L,
         serverBackoffMs: List<Long> = listOf(1_500L, 3_500L),
         rateLimitDefaultWaitMs: Long = 3_000L,
         maxRateLimitWaitMs: Long = 10_000L,
-        maxJitterMs: Long = 1_000L,
-        pacingDelayMs: Long = if (retryPassDelayMs < 100L) 0L else 350L
+        maxJitterMs: Long = 800L,
+        pacingDelayMs: Long = if (retryPassDelayMs < 100L) 0L else 200L
     ): ImportMatchResult {
         onProgress(ImportProgress.Reading)
         val canonicalUrl = PlaylistUrlHelper.canonicalizeForImport(rawUrl, ::resolveShortLink)

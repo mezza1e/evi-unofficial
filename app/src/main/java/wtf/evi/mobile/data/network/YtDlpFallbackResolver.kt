@@ -7,11 +7,13 @@ import android.util.Log
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLException
 import com.yausername.youtubedl_android.YoutubeDLRequest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import wtf.evi.mobile.data.model.EVI_USER_AGENT
@@ -36,14 +38,23 @@ data class DownloadedFallbackTrack(
 )
 
 /**
- * Resolves and downloads unmatched external playlist tracks directly on-device via `yt-dlp`
- * (`youtubedl-android`) so songs absent from Evi's catalog are still added and playable.
+ * Resolves and downloads unmatched external playlist tracks on-device via `yt-dlp`
+ * (`youtubedl-android`), caching update checks across imports and isolating per-track
+ * timeouts cleanly so one stalled URL cannot abort the playlist import.
  */
 class YtDlpFallbackResolver(
     context: Context,
     private val httpClient: OkHttpClient
 ) {
     private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val coverHttpClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .cookieJar(CookieJar.NO_COOKIES)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(25, TimeUnit.SECONDS)
+            .build()
+    }
     private val tmpRootDir = File(appContext.cacheDir, "ytdlp_fallback_tmp").apply { mkdirs() }
     private val initMutex = Mutex()
     private val initialized = AtomicBoolean(false)
@@ -58,7 +69,10 @@ class YtDlpFallbackResolver(
 
     companion object {
         private const val TAG = "EviYtDlp"
-        private const val TRACK_TIMEOUT_SECONDS = 75L
+        private const val PREFS_NAME = "evi_ytdlp_prefs"
+        private const val KEY_LAST_UPDATE_MS = "last_ytdlp_update_ms"
+        private const val UPDATE_INTERVAL_MS = 24L * 60L * 60L * 1000L
+        internal const val TRACK_TIMEOUT_SECONDS = 75L
         private val AUDIO_EXTENSIONS = setOf("m4a", "mp4", "webm", "opus", "ogg", "aac", "mp3", "flac", "wav")
         private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp")
 
@@ -99,9 +113,14 @@ class YtDlpFallbackResolver(
                 YoutubeDL.getInstance().init(appContext)
             }
             if (res.isSuccess) {
-                if (attemptedSelfUpdate.compareAndSet(false, true)) {
+                val now = System.currentTimeMillis()
+                val lastUpdateMs = prefs.getLong(KEY_LAST_UPDATE_MS, 0L)
+                if (now - lastUpdateMs >= UPDATE_INTERVAL_MS && attemptedSelfUpdate.compareAndSet(false, true)) {
                     val upd = runCatching {
                         YoutubeDL.getInstance().updateYoutubeDL(appContext, YoutubeDL.UpdateChannel.STABLE)
+                    }
+                    if (upd.isSuccess) {
+                        prefs.edit().putLong(KEY_LAST_UPDATE_MS, now).apply()
                     }
                     Log.i(TAG, "YoutubeDL update check status=${upd.getOrNull()} err=${upd.exceptionOrNull()?.message}")
                 }
@@ -115,10 +134,7 @@ class YtDlpFallbackResolver(
         }
     }
 
-    /**
-     * Downloads audio + cover art for [track] into a temporary scratch folder. Returns `null`
-     * if initialization fails or the source video/track is unavailable.
-     */
+    /** Downloads audio + cover art for [track] via `yt-dlp`. */
     suspend fun downloadTrack(track: ImportedTrack): DownloadedFallbackTrack? = withContext(Dispatchers.IO) {
         val target = buildTargetForTrack(track)
         if (target.isBlank()) return@withContext null
@@ -158,6 +174,7 @@ class YtDlpFallbackResolver(
                 YoutubeDL.getInstance().updateYoutubeDL(appContext, YoutubeDL.UpdateChannel.STABLE)
             }
             if (updateRes.isSuccess) {
+                prefs.edit().putLong(KEY_LAST_UPDATE_MS, System.currentTimeMillis()).apply()
                 Log.i(TAG, "YoutubeDL self-update status=${updateRes.getOrNull()}")
                 jobDir.listFiles()?.forEach { it.deleteRecursively() }
                 return executeDownload(track, target, jobDir, allowSelfUpdateRetry = false)
@@ -178,9 +195,11 @@ class YtDlpFallbackResolver(
     private suspend fun runBlockingCancellable(target: String, jobDir: File): ExecutionAttempt {
         return suspendCancellableCoroutine { cont ->
             val processId = "evi_ytdlp_${UUID.randomUUID()}"
+            val timedOut = AtomicBoolean(false)
             activeProcessIds.add(processId)
             val watchdog = watchdogExecutor.schedule({
                 if (activeProcessIds.remove(processId)) {
+                    timedOut.set(true)
                     Log.w(TAG, "YoutubeDL timed out after ${TRACK_TIMEOUT_SECONDS}s for $target; destroying $processId")
                     runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
                 }
@@ -226,11 +245,16 @@ class YtDlpFallbackResolver(
                         )
                     }
                 } catch (err: Throwable) {
-                    if (err is YoutubeDL.CanceledException || err is InterruptedException || !cont.isActive) {
+                    val canceledByWatchdog = timedOut.get()
+                    if (!cont.isActive || ((err is YoutubeDL.CanceledException || err is InterruptedException) && !canceledByWatchdog)) {
                         if (cont.isActive) cont.resumeWithException(err)
                     } else {
-                        Log.w(TAG, "YoutubeDL exception for $target: ${err.message}", err)
-                        val isExtractorErr = err is YoutubeDLException
+                        if (canceledByWatchdog) {
+                            Log.w(TAG, "YoutubeDL aborted after ${TRACK_TIMEOUT_SECONDS}s timeout for $target")
+                        } else {
+                            Log.w(TAG, "YoutubeDL exception for $target: ${err.message}", err)
+                        }
+                        val isExtractorErr = !canceledByWatchdog && err is YoutubeDLException
                         if (cont.isActive) {
                             cont.resume(ExecutionAttempt(audioFile = null, hadExtractorError = isExtractorErr))
                         }
@@ -257,7 +281,7 @@ class YtDlpFallbackResolver(
                     .header("User-Agent", EVI_USER_AGENT)
                     .get()
                     .build()
-                httpClient.newCall(req).execute().use { resp ->
+                coverHttpClient.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) resp.body?.bytes() else null
                 }
             }.getOrNull()

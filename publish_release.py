@@ -7,9 +7,9 @@ import sys
 
 owner = "mezza1e"
 repo = "evi-unofficial"
-tag_name = "v1.0.19"
-release_title = "Evi Unofficial v1.0.19"
-apk_name = "Evi-Unofficial-1.0.19.apk"
+tag_name = "v1.0.20"
+release_title = "Evi Unofficial v1.0.20"
+apk_name = "Evi-Unofficial-1.0.20.apk"
 apk_path = os.path.join(os.path.dirname(__file__), apk_name)
 
 if not os.path.exists(apk_path):
@@ -47,21 +47,22 @@ headers = {
 }
 
 # 3. Prepare Release Description
-release_body = f"""## 🎵 Evi Unofficial v1.0.19
+release_body = f"""## 🎵 Evi Unofficial v1.0.20
 
-Eliminates overnight / background playlist import stalls with an Android Foreground Service (`WakeLock` + `WifiLock`), persistent app-level import state, a 75s per-track `yt-dlp` watchdog, 2x parallel `yt-dlp` extraction, and leaner Pass-2 search retries.
+Combines all compatible playlist import and offline download speedups to cut end-to-end import and caching time.
 
-### ✨ What's Fixed:
-- 🛡️ **Overnight & Screen-Off Import Resilience (`PlaylistImportService.kt`, `EviApplication.kt`, `MainScreens.kt`)**:
-  - Runs playlist imports inside `AppContainer` (`appScope`) backed by `PlaylistImportService` (`foregroundServiceType="dataSync"`) holding a `PARTIAL_WAKE_LOCK` and `WifiLock` with a live progress/cancel notification so Android Doze or locking the screen overnight will no longer throttle or suspend downloads.
-  - Moves `PlaylistImportUiState` (`StateFlow`) out of local Compose dialog state into `AppContainer` and adds a live Library import banner so rotating, switching tabs, or unlocking the phone next morning always reflects live progress and finished playlists without freezing on stale dialog state.
-- ⚡ **Faster, Watchdog-Protected `yt-dlp` & Pass-2 (`YtDlpFallbackResolver.kt`, `PlaylistImporter.kt`)**:
-  - Adds a **75s wall-clock watchdog** (`destroyProcessById`) per `yt-dlp` extraction so no single stalled video stream or Python subprocess can hang an entire import overnight.
-  - Pre-warms `YoutubeDL` once cleanly and downloads remaining unmatched tracks with **2 concurrent workers** (`~2x` faster fallback completion).
-  - Trims Pass-2 retry queries to at most 2 non-duplicate variants, cutting Pass-2 catalog verification time roughly in half.
+### ✨ What's Faster:
+- 🚀 **4x Parallel `yt-dlp` Fallback Workers (`EviApplication.kt`, `YtDlpFallbackResolver.kt`)**:
+  - Scales on-device `yt-dlp` fallback extraction up to **4 parallel workers** (`minOf(4, fallbackTargets.size)`) with per-track timeout isolation (`75s` watchdog) so a stalled video cleanly reports unavailable instead of aborting the whole import.
+  - Pre-warms `YoutubeDL` before dispatching workers and uses a `15s` cookieless cover-fetch client + thread-safe `libraryPublishLock`.
+- ⏱️ **24-Hour `yt-dlp` Update Cache**:
+  - Persists `last_ytdlp_update_ms` in `SharedPreferences` (`evi_ytdlp_prefs`) to skip the ~10–15s update check on every subsequent import while still refreshing daily or on extractor failure.
+- ⚡ **Faster Catalog Matching & Offline Caching (`EviApiClient.kt`, `PlaylistImporter.kt`, `DownloadManager.kt`)**:
+  - Bumps Pass-1 (`concurrency = 2`, `200ms` pacing, `800ms` Pass-2 retry delay) and Pass-2 catalog matching (`2` workers) alongside our `429` circuit breaker.
+  - Increases offline playlist `DownloadManager` concurrency to **6 parallel workers** (`32 KB` stream buffer) and cleanly skips local `file://` tracks.
 
 ### 🔒 Verification:
-- Built and verified via `./gradlew.bat testDebugUnitTest assembleRelease` and end-to-end live import verification on `JayDroid_API35`.
+- Built and verified via `./gradlew.bat testDebugUnitTest assembleRelease` and live end-to-end speed verification on `JayDroid_API35`.
 - **File**: `{apk_name}`
 - **SHA-256 Checksum**:
   `{sha256_hash}`

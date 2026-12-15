@@ -23,10 +23,11 @@ class DownloadManager(
     val downloadStore: DownloadStore
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val downloadSemaphore = Semaphore(3) // Up to 3 parallel downloads
+    private val downloadSemaphore = Semaphore(6) // Up to 6 parallel downloads
     private val activeJobs = ConcurrentHashMap<String, Job>()
 
     fun downloadSong(song: Song, quality: AudioQuality = AudioQuality.HIGH) {
+        if (song.url.startsWith("file://")) return
         if (downloadStore.isDownloaded(song.id)) return
         if (activeJobs.containsKey(song.id)) return
 
@@ -99,7 +100,7 @@ class DownloadManager(
 
                 body.byteStream().use { input ->
                     FileOutputStream(tempFile).use { output ->
-                        val buffer = ByteArray(8 * 1024)
+                        val buffer = ByteArray(32 * 1024)
                         var read: Int
                         while (input.read(buffer).also { read = it } != -1) {
                             output.write(buffer, 0, read)

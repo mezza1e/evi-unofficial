@@ -1005,4 +1005,29 @@ class PlaylistImportTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun buildsYtDlpTargetForExplicitUrlAndMetadataFallbackTracks() {
+        val explicitTrack = ImportedTrack(
+            title = "The Climax",
+            artist = "JustWarrenPeace",
+            sourceUrl = "  https://www.youtube.com/watch?v=38MYfrJH2Tc  "
+        )
+        assertEquals(
+            "https://www.youtube.com/watch?v=38MYfrJH2Tc",
+            YtDlpFallbackResolver.buildTargetForTrack(explicitTrack)
+        )
+
+        val spotifyMetaTrack = ImportedTrack(
+            title = "Pretty Boy v3",
+            artist = "joji",
+            sourceUrl = ""
+        )
+        assertEquals(
+            "ytsearch1:joji - Pretty Boy v3",
+            YtDlpFallbackResolver.buildTargetForTrack(spotifyMetaTrack)
+        )
+
+        assertEquals(75L, YtDlpFallbackResolver.TRACK_TIMEOUT_SECONDS)
+    }
 }

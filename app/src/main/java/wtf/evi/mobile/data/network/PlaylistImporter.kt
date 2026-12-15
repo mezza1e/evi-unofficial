@@ -1280,7 +1280,7 @@ object PlaylistImportMatcher {
             val retryCursor = AtomicInteger(0)
             onRetryProgress(0, retryTotal)
             coroutineScope {
-                val retryWorkers = minOf(1, retryTotal)
+                val retryWorkers = minOf(2, retryTotal)
                 (0 until retryWorkers).map {
                     async {
                         while (true) {

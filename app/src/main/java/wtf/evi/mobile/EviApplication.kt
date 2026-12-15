@@ -381,7 +381,7 @@ class AppContainer(context: Context) {
                 if (fallbackTargets.isNotEmpty()) {
                     _playlistImportState.value = _playlistImportState.value.copy(
                         progressFraction = 0f,
-                        statusMessage = "Fetching remaining via yt-dlp (0/${fallbackTargets.size}): ${fallbackTargets.first().title}"
+                        statusMessage = "Warming up yt-dlp (${fallbackTargets.size} remaining)..."
                     )
                     ytDlpFallbackResolver.preWarm()
 
@@ -389,7 +389,7 @@ class AppContainer(context: Context) {
                     val finishedCount = AtomicInteger(0)
                     val succeededCount = AtomicInteger(0)
                     val failedCount = AtomicInteger(0)
-                    val workerCount = minOf(2, fallbackTargets.size)
+                    val workerCount = minOf(4, fallbackTargets.size)
                     coroutineScope {
                         (0 until workerCount).map {
                             async {
@@ -520,9 +520,13 @@ class AppContainer(context: Context) {
         _sleepTimerRemainingMs.value = ms
     }
 
+    private val libraryPublishLock = Any()
+
     private fun publishLibraryState() {
-        _playlists.value = LocalTracksStore.mergePlaylists(localTracksStore.localPlaylists, remotePlaylists)
-        _history.value = LocalTracksStore.mergeHistoryEntries(remoteHistory, localTracksStore.localHistory)
+        synchronized(libraryPublishLock) {
+            _playlists.value = LocalTracksStore.mergePlaylists(localTracksStore.localPlaylists, remotePlaylists)
+            _history.value = LocalTracksStore.mergeHistoryEntries(remoteHistory, localTracksStore.localHistory)
+        }
     }
 
     suspend fun importMp3Files(
@@ -544,7 +548,10 @@ class AppContainer(context: Context) {
         }
     }
 
-    suspend fun importFallbackTrack(track: ImportedTrack, playlistName: String): Song? {
+    suspend fun importFallbackTrack(
+        track: ImportedTrack,
+        playlistName: String
+    ): Song? {
         val downloaded = ytDlpFallbackResolver.downloadTrack(track) ?: return null
         return try {
             localTracksStore.importLocalAudioFile(
