@@ -7,9 +7,9 @@ import sys
 
 owner = "mezza1e"
 repo = "evi-unofficial"
-tag_name = "v1.0.15"
-release_title = "Evi Unofficial v1.0.15"
-apk_name = "Evi-Unofficial-1.0.15.apk"
+tag_name = "v1.0.16"
+release_title = "Evi Unofficial v1.0.16"
+apk_name = "Evi-Unofficial-1.0.16.apk"
 apk_path = os.path.join(os.path.dirname(__file__), apk_name)
 
 if not os.path.exists(apk_path):
@@ -47,24 +47,20 @@ headers = {
 }
 
 # 3. Prepare Release Description
-release_body = f"""## 🎵 Evi Unofficial v1.0.15
+release_body = f"""## 🎵 Evi Unofficial v1.0.16
 
-Upgrades external playlist matching reliability and track coverage, unifies remote Evi playlists with same-named local MP3 supplements (`yt-dlp` / device MP3s), and polishes signed-in UI layout, spacing, and visual clarity across Profile, Friends, Library, Playlist Detail, MiniPlayer, and Settings.
+Integrates native on-device `yt-dlp` fallback (`youtubedl-android`) directly inside the Android app so external YouTube, SoundCloud, and Spotify playlists automatically fetch and save unmatched tracks cleanly into your library alongside Evi catalog matches.
 
 ### ✨ What's New:
-- 🔍 **Higher-Recall Playlist Importer (`PlaylistImporter.kt`, `EviApiClient.kt`)**:
-  - Serializes and paces import search queries (`concurrency = 1`, `650ms` pacing) and prevents empty HTTP `200` soft-drops from poisoning `searchCache`.
-  - Adds artist-catalog seeding (`getArtistCatalogSongs`), `ImportProgress.Retrying` live pass-2 progress, full YouTube `ytInitialData` track list merging, collab/producer parenthetical stripping, inline `w/` collaborator stripping, joined-apostrophe normalization, and tight-duration SoundCloud uploader fallback matching.
-- 🔀 **Unified Remote + Local MP3 Playlists (`LocalTracksStore.kt`, `EviApplication.kt`, `Models.kt`, `MainScreens.kt`)**:
-  - Same-named local MP3 supplement playlists now merge seamlessly into matching Evi playlists (`mergePlaylists`), preserve playlist cover artwork (`file://` / `content://` support in `Playlist.resolvedCoverUrl()`), auto-replace re-tagged local tracks cleanly, and pre-fill the MP3 playlist name after URL imports.
-- 🎨 **UI Clutter & Spacing Cleanup (`FriendsAndProfileScreens.kt`, `DetailScreens.kt`, `MiniPlayer.kt`, `MainScreens.kt`)**:
-  - **Profile**: Collapsible single-row `Badges` strip with **Show all / Collapse** toggle so `Play top songs` and `Listening stats` stay visible above the fold; removes redundant duplicate name in top bar and allows 2-line display names.
-  - **Friends & Library Friends**: Removes duplicate `"Offline"` subtitle text on offline friend rows.
-  - **Playlist Detail & MiniPlayer & Settings**: Fixes `"Download"` button wrapping next to `Play`/`Shuffle`, insets the MiniPlayer progress bar inside its rounded corners without corner bleed, and highlights active Sleep Timer presets alongside dynamic app version display.
+- ⬇️ **On-Device `yt-dlp` Playlist Fallback (`YtDlpFallbackResolver.kt`, `PlaylistImporter.kt`)**:
+  - Any playlist tracks missing from Evi's catalog now retain their exact video/track URL and cover artwork (`YouTubePlaylistParser`, `SoundCloudHtmlParser`)—or fall back to `ytsearch1:`—and are downloaded directly on your Android device cleanly via `youtubedl-android:0.18.1`.
+  - Saves each downloaded `.m4a`/`.webm` audio file and cover thumbnail in content-addressed storage (`LocalTracksStore.importLocalAudioFile`) inside the exact same playlist name so all Evi-matched and `yt-dlp`-fetched tracks unify seamlessly into one playable playlist.
+  - Displays live `"Fetching remaining via yt-dlp (i/N)..."` progress inside the Import dialog, supports instant process cancellation (`destroyProcessById`), and preserves every track downloaded so far.
+- 🔍 **Smarter Unmatched Track Deduplication**:
+  - `PlaylistImportMatcher.matchTracksDetailed` deduplicates duplicate uploads and skips re-downloading variants whose stripped title already matched cleanly on Evi.
 
-### 🔒 Security & Verification:
-- Built and tested via `./gradlew.bat testDebugUnitTest assembleRelease` (`78/78` unit & ExoPlayer tests passed, `0` skipped).
-- Visually verified across dark & light modes on `JayDroid_API35` (`RTX 2070 SUPER` host GPU).
+### 🔒 Verification:
+- Built and verified via `./gradlew.bat testDebugUnitTest assembleRelease` and end-to-end on-device playlist import testing on `JayDroid_API35`.
 - **File**: `{apk_name}`
 - **SHA-256 Checksum**:
   `{sha256_hash}`

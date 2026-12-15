@@ -32,6 +32,7 @@ import wtf.evi.mobile.data.network.SoundCloudHtmlParser
 import wtf.evi.mobile.data.network.SpotifyEmbedParser
 import wtf.evi.mobile.data.network.SpotifyUrlHelper
 import wtf.evi.mobile.data.network.YouTubePlaylistParser
+import wtf.evi.mobile.data.network.YtDlpFallbackResolver
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicInteger
@@ -877,6 +878,67 @@ class PlaylistImportTest {
             assertEquals("jwp", result.playlistName)
             assertEquals(listOf("ty_1", "bh_1", "human_1"), result.matchedSongs.map { it.id })
             assertEquals(0, result.unmatchedCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun retainsSourceUrlAndArtworkOnUnmatchedYouTubeAndSoundCloudTracksForYtDlpFallback() = runTest {
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/api/import") -> MockResponse().setResponseCode(200).setBody(
+                        """{"name":"jwp","tracks":[{"title":"Matched Track","artist":"JustWarrenPeace","duration":120},{"title":"Rare Vault Track","artist":"JustWarrenPeace","duration":145}]}"""
+                    )
+                    path.startsWith("/playlist?list=PLTEST123") -> MockResponse().setResponseCode(200).setBody(
+                        """
+                        <html><body><script>var ytInitialData = {
+                          "metadata":{"playlistMetadataRenderer":{"title":"jwp"}},
+                          "contents":{"items":[
+                            {"lockupViewModel":{"contentId":"vidMatched1","metadata":{"lockupMetadataViewModel":{"title":{"content":"Matched Track"},"metadata":{"contentMetadataViewModel":{"metadataRows":[{"metadataParts":[{"text":{"content":"JustWarrenPeace"}}]}]}}}}}},
+                            {"lockupViewModel":{"contentId":"vidRare9999","metadata":{"lockupMetadataViewModel":{"title":{"content":"Rare Vault Track (Prod. Skeyez)"},"metadata":{"contentMetadataViewModel":{"metadataRows":[{"metadataParts":[{"text":{"content":"JustWarrenPeace"}}]}]}}}}}}
+                          ]}
+                        };</script></body></html>
+                        """.trimIndent()
+                    )
+                    path.startsWith("/api/search") -> {
+                        val query = URLDecoder.decode(path.substringAfter("q="), StandardCharsets.UTF_8.name())
+                        if (query.contains("Matched Track")) {
+                            MockResponse().setResponseCode(200).setBody(
+                                """{"results":[{"id":"m1","title":"Matched Track","artist":"JustWarrenPeace","duration":120,"url":"/api/stream/m1"}]}"""
+                            )
+                        } else {
+                            MockResponse().setResponseCode(200).setBody("""{"results":[]}""")
+                        }
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val client = newApiClient(baseUrl)
+            val result = client.importPlaylistFromUrl(
+                rawUrl = "https://youtube.com/playlist?list=PLTEST123",
+                youtubePlaylistBaseUrl = baseUrl,
+                retryPassDelayMs = 1L,
+                serverBackoffMs = listOf(1L),
+                rateLimitDefaultWaitMs = 1L,
+                maxJitterMs = 0L
+            )
+            assertEquals(listOf("m1"), result.matchedSongs.map { it.id })
+            assertEquals(1, result.unmatchedTracks.size)
+            val rare = result.unmatchedTracks.single()
+            assertEquals("https://www.youtube.com/watch?v=vidRare9999", rare.sourceUrl)
+            assertEquals("https://i.ytimg.com/vi/vidRare9999/hqdefault.jpg", rare.artworkUrl)
+            assertEquals("https://www.youtube.com/watch?v=vidRare9999", YtDlpFallbackResolver.buildTargetForTrack(rare))
+
+            val spotifyTrack = ImportedTrack(title = "Midnight", artist = "PiNKII")
+            assertEquals("ytsearch1:PiNKII - Midnight", YtDlpFallbackResolver.buildTargetForTrack(spotifyTrack))
         } finally {
             server.shutdown()
         }

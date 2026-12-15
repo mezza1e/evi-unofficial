@@ -371,8 +371,12 @@ class LocalTracksStore(context: Context) {
         val next = cur.playlists.toMutableList()
         val updated = if (existingIdx >= 0) {
             val prev = next[existingIdx]
-            prev.copy(songs = prev.songs.filterNot { it.id == song.id } + song)
-                .also { next[existingIdx] = it }
+            val incomingTitle = song.title.trim().lowercase()
+            prev.copy(
+                songs = prev.songs.filterNot {
+                    it.id == song.id || (incomingTitle.isNotEmpty() && it.title.trim().lowercase() == incomingTitle)
+                } + song
+            ).also { next[existingIdx] = it }
         } else {
             val newId = LOCAL_PLAYLIST_PREFIX + UUID.randomUUID().toString().take(8)
             Playlist(
@@ -384,6 +388,93 @@ class LocalTracksStore(context: Context) {
         }
         persistStateLocked(cur.copy(playlists = next))
         updated
+    }
+
+    /**
+     * Copies a locally downloaded audio file into [mp3Dir] using content-addressed storage,
+     * attaches artwork & extracted duration metadata, and adds it to the named local playlist.
+     */
+    suspend fun importLocalAudioFile(
+        audioFile: File,
+        titleInput: String,
+        artistInput: String,
+        albumInput: String = "Imported Tracks",
+        durationSecInput: Double = 0.0,
+        coverBytes: ByteArray? = null,
+        playlistNameInput: String
+    ): Song? = withContext(Dispatchers.IO) {
+        if (!audioFile.exists() || audioFile.length() < 512L) return@withContext null
+
+        val digest = MessageDigest.getInstance("SHA-256")
+        audioFile.inputStream().use { input ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        val hashHex = digest.digest().joinToString("") { "%02x".format(it) }.take(16)
+        val songId = "$LOCAL_SONG_PREFIX$hashHex"
+        val ext = audioFile.extension.trim().lowercase().takeIf {
+            it in setOf("mp3", "m4a", "mp4", "webm", "opus", "ogg", "aac", "flac", "wav")
+        } ?: "m4a"
+        val destFile = File(mp3Dir, "$songId.$ext")
+        if (!(destFile.exists() && destFile.length() > 512L)) {
+            audioFile.copyTo(destFile, overwrite = true)
+        }
+
+        val artFile = File(mp3Dir, "$songId.jpg")
+        var hasCover = artFile.exists() && artFile.length() > 0L
+        if (!hasCover && coverBytes != null && coverBytes.size > 128) {
+            runCatching {
+                artFile.writeBytes(coverBytes)
+                hasCover = true
+            }
+        }
+
+        var durationSec = durationSecInput
+        if (durationSec <= 0.0 || !hasCover) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(destFile.absolutePath)
+                if (durationSec <= 0.0) {
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull()?.takeIf { it > 0L }?.let { durationSec = it / 1000.0 }
+                }
+                if (!hasCover) {
+                    val pic = retriever.embeddedPicture
+                    if (pic != null && pic.isNotEmpty()) {
+                        runCatching {
+                            artFile.writeBytes(pic)
+                            hasCover = true
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+                // Keep caller metadata if container metadata fails to parse
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+
+        val targetPlaylistName = playlistNameInput.trim().ifBlank { DEFAULT_MP3_PLAYLIST_NAME }
+        val cleanTitle = titleInput.trim().ifBlank { "Untitled Track" }
+        val cleanArtist = artistInput.trim().ifBlank { "Unknown Artist" }
+        val cleanAlbum = albumInput.trim().ifBlank { targetPlaylistName }
+        val coverUri = if (hasCover) Uri.fromFile(artFile).toString() else ""
+        val song = Song(
+            id = songId,
+            title = cleanTitle,
+            artist = cleanArtist,
+            album = cleanAlbum,
+            duration = durationSec,
+            coverUrl = coverUri,
+            coverUrlLarge = coverUri,
+            url = Uri.fromFile(destFile).toString()
+        )
+        addSongToNamedPlaylist(targetPlaylistName, song)
+        song
     }
 
     fun removeSongFromNamedPlaylist(playlistName: String, songId: String): Playlist? = synchronized(lock) {

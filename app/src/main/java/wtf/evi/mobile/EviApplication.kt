@@ -32,11 +32,13 @@ import wtf.evi.mobile.data.model.FriendActionResponse
 import wtf.evi.mobile.data.model.FriendItem
 import wtf.evi.mobile.data.model.FriendRequest
 import wtf.evi.mobile.data.model.HistoryEntry
+import wtf.evi.mobile.data.model.ImportedTrack
 import wtf.evi.mobile.data.model.Playlist
 import wtf.evi.mobile.data.model.Song
 import wtf.evi.mobile.data.model.User
 import wtf.evi.mobile.data.network.EviApiClient
 import wtf.evi.mobile.data.network.SessionCookieJar
+import wtf.evi.mobile.data.network.YtDlpFallbackResolver
 import wtf.evi.mobile.data.store.DownloadStore
 import wtf.evi.mobile.data.store.LocalMp3ImportOutcome
 import wtf.evi.mobile.data.store.LocalTracksStore
@@ -166,6 +168,7 @@ class AppContainer(context: Context) {
 
     val apiClient = EviApiClient(httpClient, cookieJar)
     val downloadManager = DownloadManager(context, downloadHttpClient, downloadStore)
+    val ytDlpFallbackResolver = YtDlpFallbackResolver(appContext, downloadHttpClient)
 
     init {
         // Purge all legacy ExoPlayer SimpleCache directories from older builds off the main thread
@@ -258,6 +261,25 @@ class AppContainer(context: Context) {
                 it.name.trim().equals(outcome.playlist.name.trim(), ignoreCase = true)
             }
             if (merged != null) outcome.copy(playlist = merged) else outcome
+        }
+    }
+
+    suspend fun importFallbackTrack(track: ImportedTrack, playlistName: String): Song? {
+        val downloaded = ytDlpFallbackResolver.downloadTrack(track) ?: return null
+        return try {
+            localTracksStore.importLocalAudioFile(
+                audioFile = downloaded.audioFile,
+                titleInput = track.title.ifBlank { downloaded.title },
+                artistInput = track.resolvedArtist.ifBlank { downloaded.artist },
+                albumInput = track.album.ifBlank { playlistName },
+                durationSecInput = if (track.duration > 0.0) track.duration else downloaded.durationSec,
+                coverBytes = downloaded.coverBytes,
+                playlistNameInput = playlistName
+            )?.also {
+                publishLibraryState()
+            }
+        } finally {
+            downloaded.cleanupDir.deleteRecursively()
         }
     }
 

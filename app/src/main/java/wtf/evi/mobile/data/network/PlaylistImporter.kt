@@ -190,16 +190,32 @@ data class ImportMatchResult(
     val matchedSongs: List<Song>,
     val totalTracks: Int,
     val unmatchedCount: Int,
-    val warning: String? = null
+    val warning: String? = null,
+    val unmatchedTracks: List<ImportedTrack> = emptyList()
 )
 
 /**
- * Live progress updates reported while reading a playlist URL and matching tracks.
+ * Deduplicated result of matching playlist entries against Evi's catalog, retaining
+ * unmatched entries for optional on-device `yt-dlp` fallback resolution.
+ */
+data class PlaylistTrackMatchOutput(
+    val matchedSongs: List<Song>,
+    val unmatchedTracks: List<ImportedTrack>
+)
+
+/**
+ * Live progress updates reported while reading a playlist URL, matching tracks,
+ * and resolving remaining tracks via on-device `yt-dlp`.
  */
 sealed interface ImportProgress {
     data object Reading : ImportProgress
     data class Matching(val completed: Int, val total: Int) : ImportProgress
     data class Retrying(val completed: Int, val total: Int) : ImportProgress
+    data class DownloadingFallback(
+        val completed: Int,
+        val total: Int,
+        val currentTitle: String = ""
+    ) : ImportProgress
     data class Saving(val matched: Int, val total: Int) : ImportProgress
 }
 
@@ -450,6 +466,12 @@ object YouTubePlaylistParser {
         }
     }
 
+    private fun buildYouTubeSourceAndArt(videoId: String?): Pair<String, String> {
+        val clean = videoId?.trim().orEmpty()
+        if (clean.isBlank()) return "" to ""
+        return "https://www.youtube.com/watch?v=$clean" to "https://i.ytimg.com/vi/$clean/hqdefault.jpg"
+    }
+
     private fun parseClassicVideoRenderer(obj: JsonObject): ImportedTrack? {
         val rawTitle = extractTextRuns(obj["title"]).orEmpty()
         if (rawTitle.isBlank() ||
@@ -465,7 +487,14 @@ object YouTubePlaylistParser {
             ?: parseDurationClock(extractTextRuns(obj["lengthText"]).orEmpty())
         val (title, artist) = normalizeYouTubeTrackMetadata(rawTitle, rawChannel)
         if (title.isBlank() || artist.isBlank()) return null
-        return ImportedTrack(title = title, artist = artist, duration = durationSec)
+        val (sourceUrl, artworkUrl) = buildYouTubeSourceAndArt(obj["videoId"]?.strOrNull())
+        return ImportedTrack(
+            title = title,
+            artist = artist,
+            duration = durationSec,
+            sourceUrl = sourceUrl,
+            artworkUrl = artworkUrl
+        )
     }
 
     private fun parseLockupViewModel(obj: JsonObject): ImportedTrack? {
@@ -490,7 +519,14 @@ object YouTubePlaylistParser {
         val durationSec = parseDurationClock(durationText)
         val (title, artist) = normalizeYouTubeTrackMetadata(rawTitle, rawChannel)
         if (title.isBlank() || artist.isBlank()) return null
-        return ImportedTrack(title = title, artist = artist, duration = durationSec)
+        val (sourceUrl, artworkUrl) = buildYouTubeSourceAndArt(obj["contentId"]?.strOrNull())
+        return ImportedTrack(
+            title = title,
+            artist = artist,
+            duration = durationSec,
+            sourceUrl = sourceUrl,
+            artworkUrl = artworkUrl
+        )
     }
 
     private fun parseYtMusicItem(obj: JsonObject): ImportedTrack? {
@@ -510,7 +546,22 @@ object YouTubePlaylistParser {
             ?.get("text")?.let(::extractTextRuns).orEmpty()
         val (title, artist) = normalizeYouTubeTrackMetadata(rawTitle, rawArtist)
         if (title.isBlank() || artist.isBlank()) return null
-        return ImportedTrack(title = title, artist = artist, duration = parseDurationClock(durationText))
+        val videoId = obj["playlistItemData"]?.objOrNull()?.get("videoId")?.strOrNull()
+            ?: obj["overlay"]?.objOrNull()
+                ?.get("musicItemThumbnailOverlayRenderer")?.objOrNull()
+                ?.get("content")?.objOrNull()
+                ?.get("musicPlayButtonRenderer")?.objOrNull()
+                ?.get("playNavigationEndpoint")?.objOrNull()
+                ?.get("watchEndpoint")?.objOrNull()
+                ?.get("videoId")?.strOrNull()
+        val (sourceUrl, artworkUrl) = buildYouTubeSourceAndArt(videoId)
+        return ImportedTrack(
+            title = title,
+            artist = artist,
+            duration = parseDurationClock(durationText),
+            sourceUrl = sourceUrl,
+            artworkUrl = artworkUrl
+        )
     }
 
     private fun findFirstBadgeDuration(element: JsonElement?): String {
@@ -687,7 +738,19 @@ object SoundCloudHtmlParser {
             ?.get("isrc")
             ?.let { (it as? JsonPrimitive)?.contentOrNull?.trim() }
             .orEmpty()
-        return ImportedTrack(title = title, artist = artist, duration = durationSec, isrc = isrc)
+        val permalinkUrl = (obj["permalink_url"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val rawArtwork = (obj["artwork_url"] as? JsonPrimitive)?.contentOrNull?.trim()
+            ?: (obj["user"] as? JsonObject)?.get("avatar_url")?.let { (it as? JsonPrimitive)?.contentOrNull?.trim() }
+            ?: ""
+        val artworkUrl = rawArtwork.replace("-large.", "-t500x500.")
+        return ImportedTrack(
+            title = title,
+            artist = artist,
+            duration = durationSec,
+            isrc = isrc,
+            sourceUrl = permalinkUrl,
+            artworkUrl = artworkUrl
+        )
     }
 }
 
@@ -993,8 +1056,41 @@ object PlaylistImportMatcher {
         forceSearchFn: (suspend (String) -> List<Song>)? = null,
         artistCatalogFn: (suspend (String) -> List<Song>)? = null,
         onRetryProgress: (completed: Int, total: Int) -> Unit = { _, _ -> }
-    ): List<Song> {
-        if (tracks.isEmpty()) return emptyList()
+    ): List<Song> = matchTracksDetailed(
+        tracks = tracks,
+        searchFn = searchFn,
+        onProgress = onProgress,
+        concurrency = concurrency,
+        retryPassDelayMs = retryPassDelayMs,
+        serverBackoffMs = serverBackoffMs,
+        rateLimitDefaultWaitMs = rateLimitDefaultWaitMs,
+        maxJitterMs = maxJitterMs,
+        pacingDelayMs = pacingDelayMs,
+        forceSearchFn = forceSearchFn,
+        artistCatalogFn = artistCatalogFn,
+        onRetryProgress = onRetryProgress
+    ).matchedSongs
+
+    /**
+     * Resolves all [tracks] against Evi's catalog and returns both deduplicated [Song] matches
+     * and deduplicated unmatched [ImportedTrack] entries (retaining [ImportedTrack.sourceUrl]
+     * for on-device `yt-dlp` fallback).
+     */
+    suspend fun matchTracksDetailed(
+        tracks: List<ImportedTrack>,
+        searchFn: suspend (String) -> List<Song>,
+        onProgress: (completed: Int, total: Int) -> Unit = { _, _ -> },
+        concurrency: Int = 2,
+        retryPassDelayMs: Long = 3_000L,
+        serverBackoffMs: List<Long> = listOf(2_000L, 5_000L, 10_000L, 20_000L),
+        rateLimitDefaultWaitMs: Long = 5_000L,
+        maxJitterMs: Long = 1_500L,
+        pacingDelayMs: Long = 0L,
+        forceSearchFn: (suspend (String) -> List<Song>)? = null,
+        artistCatalogFn: (suspend (String) -> List<Song>)? = null,
+        onRetryProgress: (completed: Int, total: Int) -> Unit = { _, _ -> }
+    ): PlaylistTrackMatchOutput {
+        if (tracks.isEmpty()) return PlaylistTrackMatchOutput(emptyList(), emptyList())
         val total = tracks.size
         val attempts = arrayOfNulls<TrackAttempt>(total)
         val completedCount = AtomicInteger(0)
@@ -1159,6 +1255,28 @@ object PlaylistImportMatcher {
             }
         }
 
-        return dedupeImportSongs(attempts.mapNotNull { it?.song })
+        val matchedSongs = dedupeImportSongs(attempts.mapNotNull { it?.song })
+        val matchedTitleKeys = matchedSongs
+            .map { stripTitleDecorations(it.title) }
+            .filter { it.isNotBlank() }
+            .toHashSet()
+        val seenUnmatchedKeys = HashSet<String>()
+        val unmatchedTracks = buildList<ImportedTrack> {
+            for (i in tracks.indices) {
+                if (attempts[i]?.song != null) continue
+                val track = tracks[i]
+                val titleKey = stripTitleDecorations(track.title)
+                if (titleKey.isNotBlank() && titleKey in matchedTitleKeys) continue
+                val dedupeKey = track.sourceUrl.takeIf { it.isNotBlank() }
+                    ?: "$titleKey|${normalizeText(track.resolvedArtist)}"
+                if (seenUnmatchedKeys.add(dedupeKey)) {
+                    add(track)
+                }
+            }
+        }
+        return PlaylistTrackMatchOutput(
+            matchedSongs = matchedSongs,
+            unmatchedTracks = unmatchedTracks
+        )
     }
 }

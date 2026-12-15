@@ -105,4 +105,33 @@ class LocalTracksStoreTest {
             sourceMp3.delete()
         }
     }
+
+    @Test
+    fun importsDownloadedM4aFallbackFileWithCoverAndDeduplicatesReimports() = runTest {
+        val m4aFile = File(context.cacheDir, "fallback_rare.m4a")
+        m4aFile.writeBytes(ByteArray(2048) { (it % 91).toByte() })
+        val fakeCover = ByteArray(256) { 0x42.toByte() }
+        try {
+            val store = LocalTracksStore(context)
+            val saved = store.importLocalAudioFile(
+                audioFile = m4aFile,
+                titleInput = "Rare Vault Track",
+                artistInput = "JustWarrenPeace",
+                albumInput = "jwp",
+                durationSecInput = 145.0,
+                coverBytes = fakeCover,
+                playlistNameInput = "jwp"
+            )
+            assertNotNull(saved)
+            assertTrue(saved!!.url.endsWith(".m4a"))
+            assertTrue(saved.coverUrl.startsWith("file://"))
+            assertEquals(145.0, saved.duration, 0.01)
+
+            // Re-importing same title replaces rather than duplicating
+            store.addSongToNamedPlaylist("jwp", saved)
+            assertEquals(1, store.localPlaylists.single().songs.size)
+        } finally {
+            m4aFile.delete()
+        }
+    }
 }

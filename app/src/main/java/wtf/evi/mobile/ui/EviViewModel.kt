@@ -10,7 +10,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -623,6 +625,7 @@ class EviViewModel(val container: AppContainer) : ViewModel() {
     fun cancelPlaylistImport() {
         importJob?.cancel()
         importJob = null
+        container.ytDlpFallbackResolver.cancelActiveProcess()
     }
 
     fun importPlaylistUrl(
@@ -631,6 +634,7 @@ class EviViewModel(val container: AppContainer) : ViewModel() {
         onDone: (PlaylistImportOutcome) -> Unit
     ) {
         importJob?.cancel()
+        container.ytDlpFallbackResolver.cancelActiveProcess()
         importJob = viewModelScope.launch {
             try {
                 val imported = container.apiClient.importPlaylistFromUrl(
@@ -639,25 +643,84 @@ class EviViewModel(val container: AppContainer) : ViewModel() {
                         viewModelScope.launch { onProgress(progress) }
                     }
                 )
-                if (imported.matchedSongs.isEmpty()) {
+                val fallbackTargets = imported.unmatchedTracks.filter {
+                    it.sourceUrl.isNotBlank() || it.title.isNotBlank()
+                }
+                if (imported.matchedSongs.isEmpty() && fallbackTargets.isEmpty()) {
                     val emptyMsg = imported.warning?.takeIf { it.isNotBlank() }
                         ?: "No matching songs found across ${imported.totalTracks} tracks."
                     onDone(PlaylistImportOutcome(message = emptyMsg))
                     return@launch
                 }
 
-                onProgress(ImportProgress.Saving(imported.matchedSongs.size, imported.totalTracks))
-                val saveRes = container.createPlaylistResult(imported.playlistName, imported.matchedSongs)
-                saveRes.onSuccess { playlist ->
-                    val summary = if (imported.unmatchedCount > 0) {
-                        "Imported ${imported.matchedSongs.size} of ${imported.totalTracks} songs into \"${playlist.name}\" (${imported.unmatchedCount} couldn't be matched)."
-                    } else {
-                        "Imported ${imported.matchedSongs.size} ${if (imported.matchedSongs.size == 1) "song" else "songs"} into \"${playlist.name}\"."
+                var createdRemotePlaylist: Playlist? = null
+                if (imported.matchedSongs.isNotEmpty()) {
+                    onProgress(ImportProgress.Saving(imported.matchedSongs.size, imported.totalTracks))
+                    val saveRes = container.createPlaylistResult(imported.playlistName, imported.matchedSongs)
+                    saveRes.onSuccess { playlist ->
+                        createdRemotePlaylist = playlist
+                    }.onFailure { err ->
+                        if (fallbackTargets.isEmpty()) {
+                            onDone(PlaylistImportOutcome(message = err.message ?: "Couldn't save imported playlist."))
+                            return@launch
+                        }
                     }
-                    onDone(PlaylistImportOutcome(message = summary, playlist = playlist))
-                }.onFailure { err ->
-                    onDone(PlaylistImportOutcome(message = err.message ?: "Couldn't save imported playlist."))
                 }
+
+                var ytDlpAddedCount = 0
+                var ytDlpFailedCount = 0
+                val targetPlaylistName = createdRemotePlaylist?.name ?: imported.playlistName
+                if (fallbackTargets.isNotEmpty()) {
+                    for ((idx, track) in fallbackTargets.withIndex()) {
+                        currentCoroutineContext().ensureActive()
+                        onProgress(
+                            ImportProgress.DownloadingFallback(
+                                completed = idx,
+                                total = fallbackTargets.size,
+                                currentTitle = track.title
+                            )
+                        )
+                        val savedSong = container.importFallbackTrack(track, targetPlaylistName)
+                        currentCoroutineContext().ensureActive()
+                        if (savedSong != null) {
+                            ytDlpAddedCount++
+                        } else {
+                            ytDlpFailedCount++
+                        }
+                    }
+                    onProgress(
+                        ImportProgress.DownloadingFallback(
+                            completed = fallbackTargets.size,
+                            total = fallbackTargets.size,
+                            currentTitle = ""
+                        )
+                    )
+                }
+
+                val finalPlaylist = container.playlists.value.firstOrNull {
+                    it.name.trim().equals(targetPlaylistName.trim(), ignoreCase = true)
+                } ?: createdRemotePlaylist
+
+                if (finalPlaylist == null) {
+                    val emptyMsg = imported.warning?.takeIf { it.isNotBlank() }
+                        ?: "Couldn't save imported songs."
+                    onDone(PlaylistImportOutcome(message = emptyMsg))
+                    return@launch
+                }
+
+                val totalSaved = finalPlaylist.songs.size
+                val remainingMissing = if (fallbackTargets.isNotEmpty()) ytDlpFailedCount else imported.unmatchedCount
+                val summary = buildString {
+                    append("Imported $totalSaved ${if (totalSaved == 1) "song" else "songs"} into \"${finalPlaylist.name}\"")
+                    if (ytDlpAddedCount > 0) {
+                        append(" (${imported.matchedSongs.size} Evi, $ytDlpAddedCount yt-dlp)")
+                    }
+                    if (remainingMissing > 0) {
+                        append(" · $remainingMissing unavailable")
+                    }
+                    append(".")
+                }
+                onDone(PlaylistImportOutcome(message = summary, playlist = finalPlaylist))
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (err: Throwable) {

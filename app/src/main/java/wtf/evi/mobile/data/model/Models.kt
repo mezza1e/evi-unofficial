@@ -454,7 +454,9 @@ data class ImportedTrack(
     val artists: List<String> = emptyList(),
     val isrc: String = "",
     @SerialName("external_ids") val externalIds: ExternalIds? = null,
-    val song: Song? = null
+    val song: Song? = null,
+    val sourceUrl: String = "",
+    val artworkUrl: String = ""
 ) {
     val resolvedArtist: String
         get() = artist.ifBlank { artists.joinToString(", ") }.trim()

@@ -590,26 +590,47 @@ class EviApiClient(
             null
         }
 
-        if (ytFallback != null && ytFallback.tracks.isNotEmpty() &&
-            (imported == null || !imported.error.isNullOrBlank() || ytFallback.tracks.size > imported.tracks.size)
-        ) {
-            val preMatchedByTitle = imported?.tracks.orEmpty()
-                .filter { it.song != null }
-                .associateBy { PlaylistImportMatcher.stripTitleDecorations(it.title) }
-            val mergedTracks = ytFallback.tracks.map { ytTrack ->
-                if (ytTrack.song != null) ytTrack
-                else {
-                    val key = PlaylistImportMatcher.stripTitleDecorations(ytTrack.title)
-                    preMatchedByTitle[key]?.song?.let { ytTrack.copy(song = it) } ?: ytTrack
-                }
+        if (ytFallback != null && ytFallback.tracks.isNotEmpty()) {
+            val ytByUrlOrTitle = ytFallback.tracks.associateBy {
+                PlaylistImportMatcher.stripTitleDecorations(it.title)
             }
-            val mergedName = imported?.name?.takeIf { it.isNotBlank() } ?: ytFallback.name
-            imported = ImportResponse(
-                name = mergedName,
-                tracks = mergedTracks,
-                warning = imported?.warning
-            )
-            importError = null
+            if (imported == null || !imported.error.isNullOrBlank() || ytFallback.tracks.size > imported.tracks.size) {
+                val preMatchedByTitle = imported?.tracks.orEmpty()
+                    .filter { it.song != null }
+                    .associateBy { PlaylistImportMatcher.stripTitleDecorations(it.title) }
+                val mergedTracks = ytFallback.tracks.map { ytTrack ->
+                    if (ytTrack.song != null) ytTrack
+                    else {
+                        val key = PlaylistImportMatcher.stripTitleDecorations(ytTrack.title)
+                        preMatchedByTitle[key]?.song?.let { ytTrack.copy(song = it) } ?: ytTrack
+                    }
+                }
+                val mergedName = imported?.name?.takeIf { it.isNotBlank() } ?: ytFallback.name
+                imported = ImportResponse(
+                    name = mergedName,
+                    tracks = mergedTracks,
+                    warning = imported?.warning
+                )
+                importError = null
+            } else {
+                // Keep server-returned matched songs while enriching unmatched items with YouTube sourceUrl/artworkUrl.
+                val enrichedTracks = imported.tracks.mapIndexed { idx, track ->
+                    if (track.sourceUrl.isNotBlank()) track
+                    else {
+                        val fallbackMatch = ytFallback.tracks.getOrNull(idx)?.takeIf {
+                            PlaylistImportMatcher.stripTitleDecorations(it.title) ==
+                                PlaylistImportMatcher.stripTitleDecorations(track.title)
+                        } ?: ytByUrlOrTitle[PlaylistImportMatcher.stripTitleDecorations(track.title)]
+                        if (fallbackMatch != null) {
+                            track.copy(
+                                sourceUrl = fallbackMatch.sourceUrl,
+                                artworkUrl = fallbackMatch.artworkUrl
+                            )
+                        } else track
+                    }
+                }
+                imported = imported.copy(tracks = enrichedTracks)
+            }
         } else if (imported == null || !imported.error.isNullOrBlank() || imported.tracks.isEmpty()) {
             val fallback = when {
                 spotifyResource != null -> {
@@ -650,7 +671,7 @@ class EviApiClient(
             throw ApiHttpException(422, msg)
         }
 
-        val matched = PlaylistImportMatcher.matchTracks(
+        val matchOutput = PlaylistImportMatcher.matchTracksDetailed(
             tracks = response.tracks,
             searchFn = { q -> searchForImport(q, bypassCache = false) },
             onProgress = { done, total -> onProgress(ImportProgress.Matching(done, total)) },
@@ -667,10 +688,11 @@ class EviApiClient(
         val playlistName = response.name?.takeIf { it.isNotBlank() } ?: "Imported Playlist"
         return ImportMatchResult(
             playlistName = playlistName,
-            matchedSongs = matched,
+            matchedSongs = matchOutput.matchedSongs,
             totalTracks = response.tracks.size,
-            unmatchedCount = (response.tracks.size - matched.size).coerceAtLeast(0),
-            warning = response.warning
+            unmatchedCount = matchOutput.unmatchedTracks.size,
+            warning = response.warning,
+            unmatchedTracks = matchOutput.unmatchedTracks
         )
     }
 

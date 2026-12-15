@@ -1744,6 +1744,16 @@ fun LibraryScreen(
                                             } else null
                                             importFeedback = "Verifying unmatched tracks (${progress.completed}/${progress.total})..."
                                         }
+                                        is ImportProgress.DownloadingFallback -> {
+                                            importProgressFraction = if (progress.total > 0) {
+                                                (progress.completed.toFloat() / progress.total).coerceIn(0f, 1f)
+                                            } else null
+                                            val titleSuffix = progress.currentTitle.trim()
+                                                .takeIf { it.isNotBlank() }
+                                                ?.let { ": $it" }
+                                                .orEmpty()
+                                            importFeedback = "Fetching remaining via yt-dlp (${progress.completed}/${progress.total})$titleSuffix"
+                                        }
                                         is ImportProgress.Saving -> {
                                             importProgressFraction = 1f
                                             importFeedback = "Saving ${progress.matched} songs..."
