@@ -40,6 +40,8 @@ import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -101,9 +103,11 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.Player
+import wtf.evi.mobile.ListenAlongState
 import wtf.evi.mobile.data.model.AppSettings
 import wtf.evi.mobile.data.model.AudioQuality
 import wtf.evi.mobile.data.model.EVI_BASE_URL
+import wtf.evi.mobile.data.model.EqPreset
 import wtf.evi.mobile.data.model.LyricsResponse
 import wtf.evi.mobile.data.model.Song
 import wtf.evi.mobile.player.PlaybackUiState
@@ -134,6 +138,14 @@ fun NowPlayingDialog(
     onSelectQuality: (AudioQuality) -> Unit,
     onSetSleepTimer: (Int) -> Unit,
     onToggleAutoplayRadio: (Boolean) -> Unit,
+    listenAlongState: ListenAlongState? = null,
+    onStopListenAlong: (() -> Unit)? = null,
+    onToggleEq: (Boolean) -> Unit = {},
+    onSelectEqPreset: (EqPreset) -> Unit = {},
+    onEqBandChange: (Int, Float) -> Unit = { _, _ -> },
+    onBassBoostChange: (Float) -> Unit = {},
+    onVirtualizerChange: (Float) -> Unit = {},
+    onResetEqToFlat: () -> Unit = {},
     startWithLyrics: Boolean = false
 ) {
     val song = playbackState.currentSong ?: return
@@ -143,6 +155,7 @@ fun NowPlayingDialog(
     var showLyrics by remember(song.id, startWithLyrics) { mutableStateOf(startWithLyrics) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showAudioTools by remember { mutableStateOf(false) }
+    var showEqualizer by remember { mutableStateOf(false) }
 
     val topBg = lerp(colors.background, colors.coverTint, 0.42f)
     val midBg = lerp(colors.background, colors.coverTint, 0.16f)
@@ -265,6 +278,18 @@ fun NowPlayingDialog(
                                 color = if (settings.audioQuality == AudioQuality.LOSSLESS) colors.accent else colors.textPrimary
                             )
                         }
+                        // Equalizer button
+                        IconButton(
+                            onClick = { showEqualizer = true },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.GraphicEq,
+                                contentDescription = "Equalizer",
+                                modifier = Modifier.size(20.dp),
+                                tint = if (settings.eqEnabled) colors.accent else colors.textSecondary
+                            )
+                        }
                         // Lyrics button: to the left of the queue button
                         IconButton(
                             onClick = { showLyrics = !showLyrics },
@@ -305,6 +330,49 @@ fun NowPlayingDialog(
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
+
+                if (listenAlongState != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.accent.copy(alpha = 0.16f))
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Headphones,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (listenAlongState.isPaused) {
+                                "Listening along with ${listenAlongState.friendName} (paused)"
+                            } else {
+                                "Listening along with ${listenAlongState.friendName}"
+                            },
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.accent,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (onStopListenAlong != null) {
+                            Text(
+                                text = "Stop",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = colors.textPrimary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onStopListenAlong() }
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
 
                 // Main Center Area: Cover Art OR Live Synced Lyrics
                 Box(
@@ -553,7 +621,24 @@ fun NowPlayingDialog(
             onDismiss = { showAudioTools = false },
             onSelectQuality = onSelectQuality,
             onSetSleepTimer = onSetSleepTimer,
-            onToggleAutoplay = onToggleAutoplayRadio
+            onToggleAutoplay = onToggleAutoplayRadio,
+            onOpenEqualizer = {
+                showAudioTools = false
+                showEqualizer = true
+            }
+        )
+    }
+
+    if (showEqualizer) {
+        EqualizerBottomSheet(
+            settings = settings,
+            onDismiss = { showEqualizer = false },
+            onToggleEq = onToggleEq,
+            onSelectPreset = onSelectEqPreset,
+            onBandChange = onEqBandChange,
+            onBassBoostChange = onBassBoostChange,
+            onVirtualizerChange = onVirtualizerChange,
+            onResetToFlat = onResetEqToFlat
         )
     }
 }
@@ -793,7 +878,8 @@ private fun AudioToolsSheet(
     onDismiss: () -> Unit,
     onSelectQuality: (AudioQuality) -> Unit,
     onSetSleepTimer: (Int) -> Unit,
-    onToggleAutoplay: (Boolean) -> Unit
+    onToggleAutoplay: (Boolean) -> Unit,
+    onOpenEqualizer: () -> Unit = {}
 ) {
     val colors = LocalEviColors.current
 
@@ -850,6 +936,41 @@ private fun AudioToolsSheet(
                         )
                     )
                 }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surfaceElevated)
+                    .clickable(onClick = onOpenEqualizer)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.GraphicEq,
+                        contentDescription = null,
+                        tint = if (settings.eqEnabled) colors.accent else colors.textSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column {
+                        Text("Equalizer", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+                        Text(
+                            text = if (settings.eqEnabled) settings.eqPreset.label else "Bypassed (Tap to customize)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary
+                        )
+                    }
+                }
+                Text(
+                    text = if (settings.eqEnabled) "On" else "Off",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = if (settings.eqEnabled) colors.accent else colors.textMuted
+                )
             }
 
             Spacer(modifier = Modifier.height(14.dp))

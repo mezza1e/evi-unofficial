@@ -100,6 +100,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import wtf.evi.mobile.ListenAlongState
 import wtf.evi.mobile.data.model.Artist
 import wtf.evi.mobile.data.model.EVI_BASE_URL
 import wtf.evi.mobile.data.model.FlairDef
@@ -109,11 +110,13 @@ import wtf.evi.mobile.data.model.FriendRequest
 import wtf.evi.mobile.data.model.FriendSuggestion
 import wtf.evi.mobile.data.model.ProfilePlaylistSummary
 import wtf.evi.mobile.data.model.ProfileResponse
+import wtf.evi.mobile.data.model.ProfileUser
 import wtf.evi.mobile.data.model.Song
 import wtf.evi.mobile.data.model.User
 import wtf.evi.mobile.player.PlaybackUiState
 import wtf.evi.mobile.ui.components.ArtworkImage
 import wtf.evi.mobile.ui.components.EviSwirlLogo
+import wtf.evi.mobile.ui.components.OfficialBadgeIcons
 import wtf.evi.mobile.ui.components.SongRow
 import wtf.evi.mobile.ui.theme.LocalEviColors
 import kotlin.math.roundToInt
@@ -159,6 +162,7 @@ private fun StatusIndicatorDot(
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FriendsScreen(
     user: User?,
@@ -166,12 +170,14 @@ fun FriendsScreen(
     friendRequests: List<FriendRequest>,
     bottomPadding: Dp,
     onOpenSignIn: () -> Unit,
-    onRefresh: () -> Unit,
+    onRefresh: suspend () -> Unit,
     onLoadSuggestions: suspend () -> List<FriendSuggestion>,
     onFriendAction: suspend (String, String) -> FriendActionResponse,
     onPlaySongs: (List<Song>, Int, Boolean) -> Unit,
     onOpenProfile: (String, String) -> Unit,
-    onCopyToast: (String) -> Unit = {}
+    onCopyToast: (String) -> Unit = {},
+    listenAlongState: ListenAlongState? = null,
+    onToggleListenAlong: (FriendItem) -> Unit = {}
 ) {
     val colors = LocalEviColors.current
     val scope = rememberCoroutineScope()
@@ -311,6 +317,18 @@ fun FriendsScreen(
             return@Column
         }
 
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = {
+                scope.launch {
+                    refreshing = true
+                    onRefresh()
+                    suggestions = onLoadSuggestions()
+                    refreshing = false
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = bottomPadding + 20.dp)
@@ -514,14 +532,20 @@ fun FriendsScreen(
                 }
             } else {
                 items(sortedFriends, key = { "friend_${it.resolvedId}" }) { friend ->
+                    val isFollowingLive = listenAlongState != null && (
+                        listenAlongState.targetId == friend.resolvedId ||
+                            (friend.resolvedCode.isNotBlank() && listenAlongState.targetCode.equals(friend.resolvedCode, ignoreCase = true))
+                        )
                     FriendActivityCard(
                         friend = friend,
+                        isFollowingLive = isFollowingLive,
                         onOpenProfile = {
                             onOpenProfile(friend.resolvedCode, friend.resolvedDisplayName)
                         },
-                        onListenAlong = { song ->
+                        onPlayTrack = { song ->
                             onPlaySongs(listOf(song), 0, false)
-                        }
+                        },
+                        onToggleListenAlong = { onToggleListenAlong(friend) }
                     )
                 }
             }
@@ -592,14 +616,17 @@ fun FriendsScreen(
                 }
             }
         }
+        }
     }
 }
 
 @Composable
 private fun FriendActivityCard(
     friend: FriendItem,
+    isFollowingLive: Boolean,
     onOpenProfile: () -> Unit,
-    onListenAlong: (Song) -> Unit
+    onPlayTrack: (Song) -> Unit,
+    onToggleListenAlong: () -> Unit
 ) {
     val colors = LocalEviColors.current
     val currentSong = friend.resolvedSong
@@ -693,17 +720,43 @@ private fun FriendActivityCard(
             Spacer(modifier = Modifier.width(6.dp))
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(if (isFollowingLive) colors.accent else colors.accent.copy(alpha = 0.14f))
+                    .clickable(onClick = onToggleListenAlong)
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.Headphones,
+                        contentDescription = if (isFollowingLive) "Stop listening along" else "Listen along",
+                        tint = if (isFollowingLive) colors.onAccent else colors.accent,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (isFollowingLive) "Following" else "Along",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (isFollowingLive) colors.onAccent else colors.accent,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
                     .clip(CircleShape)
                     .background(colors.accent.copy(alpha = 0.16f))
-                    .clickable { onListenAlong(currentSong) },
+                    .clickable { onPlayTrack(currentSong) },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Rounded.PlayArrow,
                     contentDescription = "Listen to ${currentSong.title}",
                     tint = colors.accent,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
         }
@@ -719,38 +772,37 @@ data class EviBadgeUi(
     val tint: Color
 )
 
-private object EviBadgeRegistry {
-    private fun iconForKey(key: String): ImageVector = when (key.lowercase()) {
-        "headphones" -> Icons.Rounded.Headphones
-        "flame" -> Icons.Rounded.LocalFireDepartment
-        "trophy", "laurel" -> Icons.Rounded.EmojiEvents
-        "diamond" -> Icons.Rounded.Diamond
-        "star", "sparkle" -> Icons.Rounded.Star
-        "compass" -> Icons.Rounded.Explore
-        "rocket" -> Icons.Rounded.RocketLaunch
-        "globe", "saturn" -> Icons.Rounded.Public
-        "target", "infinity" -> Icons.Rounded.Bolt
-        "playlist", "library" -> Icons.Rounded.LibraryMusic
-        "medal" -> Icons.Rounded.WorkspacePremium
-        "heart", "fan" -> Icons.Rounded.Favorite
-        "bolt" -> Icons.Rounded.Bolt
-        "users" -> Icons.Rounded.Group
-        "share" -> Icons.Rounded.Share
-        "jam", "radio" -> Icons.Rounded.Radio
-        "eye" -> Icons.Rounded.Visibility
-        "ticket", "spotlight", "mic" -> Icons.Rounded.Mic
-        "chart" -> Icons.Rounded.GraphicEq
-        "clock" -> Icons.Rounded.Schedule
-        "record" -> Icons.Rounded.Album
-        "wave" -> Icons.Rounded.GraphicEq
-        "repeat" -> Icons.Rounded.Repeat
-        "repeatone" -> Icons.Rounded.RepeatOne
-        "calendar" -> Icons.Rounded.CalendarToday
-        "megaphone" -> Icons.Rounded.Campaign
-        "code", "dev" -> Icons.Rounded.Code
-        "shield", "staff", "mod", "admin" -> Icons.Rounded.Shield
-        "verified" -> Icons.Rounded.Verified
-        else -> Icons.Rounded.WorkspacePremium
+internal object EviBadgeRegistry {
+    internal fun iconForKey(key: String): ImageVector = when (key.lowercase()) {
+        "headphones" -> OfficialBadgeIcons.Headphones
+        "flame", "fire" -> OfficialBadgeIcons.Flame
+        "trophy", "laurel" -> OfficialBadgeIcons.Trophy
+        "diamond" -> OfficialBadgeIcons.Diamond
+        "star" -> OfficialBadgeIcons.Star
+        "sparkle", "sparkles", "spark" -> OfficialBadgeIcons.Spark
+        "compass" -> OfficialBadgeIcons.Compass
+        "rocket" -> OfficialBadgeIcons.Rocket
+        "globe", "saturn" -> OfficialBadgeIcons.Globe
+        "target", "infinity" -> OfficialBadgeIcons.Target
+        "playlist" -> OfficialBadgeIcons.Playlist
+        "library" -> OfficialBadgeIcons.Library
+        "medal" -> OfficialBadgeIcons.Medal
+        "heart", "fan" -> OfficialBadgeIcons.Heart
+        "bolt" -> OfficialBadgeIcons.Flame
+        "users" -> OfficialBadgeIcons.Users
+        "share" -> OfficialBadgeIcons.Share
+        "jam", "radio" -> OfficialBadgeIcons.Jam
+        "music", "listener", "note" -> OfficialBadgeIcons.Note
+        "repeat", "repeatone" -> OfficialBadgeIcons.RepeatOne
+        "flag", "megaphone" -> OfficialBadgeIcons.Flag
+        "code", "dev" -> OfficialBadgeIcons.Code
+        "beta", "early" -> OfficialBadgeIcons.Beta
+        "shield", "staff", "mod", "admin" -> OfficialBadgeIcons.Shield
+        "bug" -> OfficialBadgeIcons.Bug
+        "crown", "owner" -> OfficialBadgeIcons.Crown
+        "verified", "check", "tick" -> OfficialBadgeIcons.Tick
+        "profile" -> OfficialBadgeIcons.Profile
+        else -> OfficialBadgeIcons.Star
     }
 
     private fun colorForFlair(name: String): Color = when (name.lowercase()) {
@@ -767,27 +819,27 @@ private object EviBadgeRegistry {
         fun add(id: String, name: String, desc: String, group: String, iconKey: String, hex: Long) {
             put(id, EviBadgeUi(id, name, desc, group, iconForKey(iconKey), Color(hex)))
         }
-        add("listener.10", "First Spin", "Played 10 songs", "Listener", "headphones", 0xFF8AA1FF)
+        add("listener.10", "First Spin", "Played 10 songs", "Listener", "music", 0xFF8AA1FF)
         add("listener.100", "Regular", "Played 100 songs", "Listener", "headphones", 0xFF7C8CFF)
-        add("listener.1000", "Devoted", "Played 1,000 songs", "Listener", "flame", 0xFFFF8A5B)
-        add("listener.10000", "Evi Legend", "Played 10,000 songs", "Listener", "trophy", 0xFFFFD66B)
-        add("listener.50000", "Immortal", "Played 50,000 songs", "Listener", "diamond", 0xFFB388FF)
-        add("listener.100000", "Eternal", "Played 100,000 songs. Genuinely unreal.", "Listener", "star", 0xFFFFE7A0)
+        add("listener.1000", "Devoted", "Played 1,000 songs", "Listener", "headphones", 0xFFFF8A5B)
+        add("listener.10000", "Evi Legend", "Played 10,000 songs", "Listener", "flame", 0xFFFFD66B)
+        add("listener.50000", "Immortal", "Played 50,000 songs", "Listener", "trophy", 0xFFB388FF)
+        add("listener.100000", "Eternal", "Played 100,000 songs. Genuinely unreal.", "Listener", "diamond", 0xFFFFE7A0)
 
-        add("explorer.50", "Explorer", "Heard 50 different songs", "Explorer", "compass", 0xFF7FD0C4)
-        add("explorer.250", "Voyager", "Heard 250 different songs", "Explorer", "rocket", 0xFF46C2B3)
-        add("explorer.1000", "Cartographer", "Heard 1,000 different songs", "Explorer", "globe", 0xFF1AA899)
-        add("explorer.5000", "Omnivore", "Heard 5,000 different songs. No genre is safe.", "Explorer", "target", 0xFF0E8F82)
+        add("explorer.50", "Explorer", "Heard 50 different songs", "Explorer", "star", 0xFF7FD0C4)
+        add("explorer.250", "Voyager", "Heard 250 different songs", "Explorer", "compass", 0xFF46C2B3)
+        add("explorer.1000", "Cartographer", "Heard 1,000 different songs", "Explorer", "rocket", 0xFF1AA899)
+        add("explorer.5000", "Omnivore", "Heard 5,000 different songs. No genre is safe.", "Explorer", "globe", 0xFF0E8F82)
 
-        add("curator.1", "Curator", "Made your first playlist", "Curator", "playlist", 0xFF9EEBC1)
+        add("curator.1", "Curator", "Made your first playlist", "Curator", "target", 0xFF9EEBC1)
         add("curator.5", "Selector", "Made 5 playlists", "Curator", "playlist", 0xFF56D9A4)
-        add("curator.25", "Archivist", "Made 25 playlists", "Curator", "library", 0xFF22C08A)
-        add("curator.50", "Maestro", "Made 50 playlists", "Curator", "medal", 0xFF13A574)
-        add("curator.100", "Grandmaster", "Made 100 playlists. A library unto yourself.", "Curator", "star", 0xFF0A8F63)
+        add("curator.25", "Archivist", "Made 25 playlists", "Curator", "playlist", 0xFF22C08A)
+        add("curator.50", "Maestro", "Made 50 playlists", "Curator", "library", 0xFF13A574)
+        add("curator.100", "Grandmaster", "Made 100 playlists. A library unto yourself.", "Curator", "medal", 0xFF0A8F63)
 
         add("tastemaker.10", "Tastemaker", "Liked 10 songs", "Tastemaker", "heart", 0xFFFF7FAA)
-        add("tastemaker.100", "Connoisseur", "Liked 100 songs", "Tastemaker", "sparkle", 0xFFFF5D92)
-        add("tastemaker.500", "Devotee", "Liked 500 songs", "Tastemaker", "diamond", 0xFFFF3D82)
+        add("tastemaker.100", "Connoisseur", "Liked 100 songs", "Tastemaker", "heart", 0xFFFF5D92)
+        add("tastemaker.500", "Devotee", "Liked 500 songs", "Tastemaker", "sparkle", 0xFFFF3D82)
         add("tastemaker.1000", "Obsessed", "Liked 1,000 songs. Pure devotion.", "Tastemaker", "bolt", 0xFFFF2D76)
 
         add("social.first-friend", "Friend Made", "Added your first friend", "Social", "users", 0xFF8EC8FF)
@@ -889,11 +941,13 @@ private object EviBadgeRegistry {
     )
 
     fun fallbackFlairToUi(flairId: String): EviBadgeUi = when (flairId.lowercase()) {
-        "early" -> EviBadgeUi("flair_early", "Early Access", "Joined during the early-access period.", "Flair", Icons.Rounded.RocketLaunch, Color(0xFF38BDF8))
-        "dev" -> EviBadgeUi("flair_dev", "Developer", "Core Evi developer and contributor.", "Flair", Icons.Rounded.Code, Color(0xFFA78BFA))
-        "owner" -> EviBadgeUi("flair_owner", "Owner", "Creator and owner of Evi.", "Flair", Icons.Rounded.Verified, Color(0xFFFBBF24))
-        "admin", "staff", "mod" -> EviBadgeUi("flair_$flairId", flairId.replaceFirstChar { it.uppercase() }, "Official Evi team member.", "Flair", Icons.Rounded.Shield, Color(0xFF34D399))
-        else -> EviBadgeUi("flair_$flairId", flairId.replaceFirstChar { it.uppercase() }, "Special profile flair granted on Evi.", "Flair", Icons.Rounded.Verified, Color(0xFF60A5FA))
+        "early" -> EviBadgeUi("flair_early", "Early Access", "Joined during the early-access period.", "Flair", OfficialBadgeIcons.Rocket, Color(0xFF38BDF8))
+        "dev" -> EviBadgeUi("flair_dev", "Developer", "Core Evi developer and contributor.", "Flair", OfficialBadgeIcons.Code, Color(0xFFA78BFA))
+        "beta" -> EviBadgeUi("flair_beta", "Beta Tester", "Helps test early releases of Evi.", "Flair", OfficialBadgeIcons.Beta, Color(0xFF38BDF8))
+        "bug" -> EviBadgeUi("flair_bug", "Bug Hunter", "Reported verified issues to improve Evi.", "Flair", OfficialBadgeIcons.Bug, Color(0xFFF59E0B))
+        "owner" -> EviBadgeUi("flair_owner", "Owner", "Creator and owner of Evi.", "Flair", OfficialBadgeIcons.Crown, Color(0xFFFBBF24))
+        "admin", "staff", "mod" -> EviBadgeUi("flair_$flairId", flairId.replaceFirstChar { it.uppercase() }, "Official Evi team member.", "Flair", OfficialBadgeIcons.Shield, Color(0xFF34D399))
+        else -> EviBadgeUi("flair_$flairId", flairId.replaceFirstChar { it.uppercase() }, "Special profile flair granted on Evi.", "Flair", OfficialBadgeIcons.Tick, Color(0xFF60A5FA))
     }
 
     val premiumBadge = EviBadgeUi(
@@ -901,7 +955,7 @@ private object EviBadgeRegistry {
         title = "Evi Premium",
         description = "Supports Evi and unlocks expanded profile customization (up to 20 featured badges).",
         category = "Membership",
-        icon = Icons.Rounded.Star,
+        icon = OfficialBadgeIcons.Star,
         tint = Color(0xFFFBBF24)
     )
 }
@@ -930,7 +984,12 @@ fun ProfileScreen(
     onOpenArtist: (Artist) -> Unit,
     onOpenPublicPlaylist: (ProfilePlaylistSummary) -> Unit = {},
     onOpenProfile: (String, String) -> Unit,
-    onCopyToast: (String) -> Unit = {}
+    onCopyToast: (String) -> Unit = {},
+    friendsList: List<FriendItem> = emptyList(),
+    showRepeatPlaysInRecent: Boolean = false,
+    listenAlongState: ListenAlongState? = null,
+    onStartListenAlong: (FriendItem?, ProfileUser, Song?, Boolean, Long) -> Unit = { _, _, _, _, _ -> },
+    onStopListenAlong: () -> Unit = {}
 ) {
     val colors = LocalEviColors.current
     val scope = rememberCoroutineScope()
@@ -1085,7 +1144,29 @@ fun ProfileScreen(
         val topSongs = data.taste?.tracks.orEmpty()
         val visibleTopSongs = if (showAllTopSongs) topSongs else topSongs.take(5)
         val topArtists = data.taste?.artists.orEmpty()
+        val matchedFriend = remember(friendsList, data.user.id, data.user.code, codeOrId) {
+            friendsList.firstOrNull { fr ->
+                !fr.isOffline && (
+                    fr.resolvedId == data.user.id ||
+                        (codeOrId.isNotBlank() && fr.resolvedCode.equals(codeOrId, ignoreCase = true)) ||
+                        (data.user.code.isNotBlank() && fr.resolvedCode.equals(data.user.code, ignoreCase = true))
+                    )
+            }
+        }
         val nowPlayingSong = data.nowPlaying?.song?.takeIf { it.id.isNotBlank() }?.toSong()
+            ?: matchedFriend?.resolvedSong
+        val nowPlayingIsActive = data.nowPlaying?.playing
+            ?: (matchedFriend?.nowPlaying?.playing ?: (matchedFriend?.playing ?: false))
+        val nowPlayingPositionMs = data.nowPlaying?.positionMs ?: matchedFriend?.nowPlaying?.positionMs ?: 0L
+        val avatarPresenceStatus = when {
+            data.nowPlaying != null -> if (data.nowPlaying.playing) "online" else "idle"
+            matchedFriend != null && !matchedFriend.isOffline -> matchedFriend.resolvedStatus
+            else -> ""
+        }
+        val isListeningAlongToProfile = listenAlongState != null && (
+            listenAlongState.targetId == data.user.id ||
+                (data.user.code.isNotBlank() && listenAlongState.targetCode.equals(data.user.code, ignoreCase = true))
+            )
 
         val earnedBadges = remember(data.badges.earned, data.prefs.featuredBadges, data.user.premium) {
             val earnedSet = data.badges.earned.toSet()
@@ -1164,9 +1245,9 @@ fun ProfileScreen(
                                 shape = CircleShape,
                                 fallbackIcon = Icons.Rounded.Person
                             )
-                            if (data.nowPlaying != null) {
+                            if (avatarPresenceStatus.isNotBlank()) {
                                 StatusIndicatorDot(
-                                    status = if (data.nowPlaying.playing) "online" else "idle",
+                                    status = avatarPresenceStatus,
                                     modifier = Modifier.align(Alignment.BottomEnd),
                                     size = 14.dp
                                 )
@@ -1416,15 +1497,17 @@ fun ProfileScreen(
                 }
             }
 
-            // Now Playing card (for friend or own active stream)
+            // Now Playing card (for friend or own active stream, including idle/yellow friends)
             if (nowPlayingSong != null) {
                 item {
+                    val isIdleFriend = !nowPlayingIsActive
+                    val indicatorColor = if (isIdleFriend) Color(0xFFF59E0B) else colors.accent
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 6.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(colors.accent.copy(alpha = 0.14f))
+                            .background(indicatorColor.copy(alpha = 0.14f))
                             .clickable { onPlaySongs(listOf(nowPlayingSong), 0, false) }
                             .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -1439,16 +1522,16 @@ fun ProfileScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
-                                    imageVector = if (data.nowPlaying?.playing == true) Icons.Rounded.GraphicEq else Icons.Rounded.Headphones,
+                                    imageVector = if (nowPlayingIsActive) Icons.Rounded.GraphicEq else Icons.Rounded.Headphones,
                                     contentDescription = null,
-                                    tint = colors.accent,
+                                    tint = indicatorColor,
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Spacer(modifier = Modifier.width(5.dp))
                                 Text(
-                                    text = if (data.nowPlaying?.playing == true) "Listening now" else "Paused",
+                                    text = if (nowPlayingIsActive) "Listening now" else "Idle • Paused",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = colors.accent
+                                    color = indicatorColor
                                 )
                             }
                             Text(
@@ -1466,8 +1549,47 @@ fun ProfileScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                        if (!data.viewer.self) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(if (isListeningAlongToProfile) colors.accent else colors.accent.copy(alpha = 0.18f))
+                                    .clickable {
+                                        if (isListeningAlongToProfile) {
+                                            onStopListenAlong()
+                                        } else {
+                                            onStartListenAlong(
+                                                matchedFriend,
+                                                data.user,
+                                                nowPlayingSong,
+                                                nowPlayingIsActive,
+                                                nowPlayingPositionMs
+                                            )
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Headphones,
+                                        contentDescription = if (isListeningAlongToProfile) "Stop listening along" else "Listen along",
+                                        tint = if (isListeningAlongToProfile) colors.onAccent else colors.accent,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (isListeningAlongToProfile) "Following" else "Listen along",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (isListeningAlongToProfile) colors.onAccent else colors.accent,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
                         IconButton(onClick = { onPlaySongs(listOf(nowPlayingSong), 0, false) }) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = "Listen", tint = colors.accent)
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = "Listen", tint = indicatorColor)
                         }
                     }
                 }
@@ -1688,25 +1810,18 @@ fun ProfileScreen(
                 val topQueue = topSongs.map { it.song.toSong() }
                 itemsIndexed(visibleTopSongs, key = { idx, item -> "pts_${idx}_${item.song.id}" }) { idx, entry ->
                     val song = entry.song.toSong()
-                    Column {
-                        SongRow(
-                            song = song,
-                            isCurrent = playbackState.currentSong?.id == song.id,
-                            isPlaying = playbackState.isPlaying,
-                            isLiked = likedIds.contains(song.id),
-                            isDownloaded = downloadedIds.contains(song.id),
-                            trackNumber = idx + 1,
-                            onClick = { onPlaySongs(topQueue, idx, false) },
-                            onToggleLike = { onToggleLike(song) },
-                            onMoreClick = { onMoreSong(song) }
-                        )
-                        Text(
-                            text = "${entry.plays} ${if (entry.plays == 1) "play" else "plays"}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.textMuted,
-                            modifier = Modifier.padding(start = 94.dp, bottom = 4.dp)
-                        )
-                    }
+                    SongRow(
+                        song = song,
+                        isCurrent = playbackState.currentSong?.id == song.id,
+                        isPlaying = playbackState.isPlaying,
+                        isLiked = likedIds.contains(song.id),
+                        isDownloaded = downloadedIds.contains(song.id),
+                        trackNumber = idx + 1,
+                        trailingLabel = "${entry.plays} ${if (entry.plays == 1) "play" else "plays"}",
+                        onClick = { onPlaySongs(topQueue, idx, false) },
+                        onToggleLike = { onToggleLike(song) },
+                        onMoreClick = { onMoreSong(song) }
+                    )
                 }
             }
 
@@ -1812,7 +1927,8 @@ fun ProfileScreen(
 
             // Recently Played
             if (data.recent.isNotEmpty()) {
-                val recentQueue = data.recent.map { it.song.toSong() }.filter { it.id.isNotBlank() }
+                val rawRecent = data.recent.map { it.song.toSong() }.filter { it.id.isNotBlank() }
+                val recentQueue = if (showRepeatPlaysInRecent) rawRecent else rawRecent.distinctBy { it.id }
                 if (recentQueue.isNotEmpty()) {
                     item {
                         Text(

@@ -729,9 +729,17 @@ fun SettingsScreen(
     onSelectAccent: (AccentColor) -> Unit,
     onSelectQuality: (AudioQuality) -> Unit,
     onSetSleepTimer: (Int) -> Unit,
-    onToggleAutoplay: (Boolean) -> Unit
+    onToggleAutoplay: (Boolean) -> Unit,
+    onToggleRepeatRecent: (Boolean) -> Unit = {},
+    onToggleEq: (Boolean) -> Unit = {},
+    onSelectEqPreset: (wtf.evi.mobile.data.model.EqPreset) -> Unit = {},
+    onEqBandChange: (Int, Float) -> Unit = { _, _ -> },
+    onBassBoostChange: (Float) -> Unit = {},
+    onVirtualizerChange: (Float) -> Unit = {},
+    onResetEqToFlat: () -> Unit = {}
 ) {
     val colors = LocalEviColors.current
+    var showEqualizer by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -862,6 +870,45 @@ fun SettingsScreen(
                 Switch(checked = settings.autoplayRadio, onCheckedChange = onToggleAutoplay)
             }
 
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("Show repeat plays in Recently Played", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+                    Text("Include consecutive/repeated plays on your profile recently played list", style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
+                }
+                Switch(checked = settings.showRepeatPlaysInRecent, onCheckedChange = onToggleRepeatRecent)
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surfaceElevated)
+                    .clickable { showEqualizer = true }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Audio Equalizer", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+                    Text(
+                        text = if (settings.eqEnabled) "${settings.eqPreset.label} preset active" else "Bypassed (Tap to adjust 5 bands, bass, surround)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary
+                    )
+                }
+                Text(
+                    text = if (settings.eqEnabled) "On" else "Off",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (settings.eqEnabled) colors.accent else colors.textMuted
+                )
+            }
+
             HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 18.dp))
 
             Text("Theme", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
@@ -904,5 +951,18 @@ fun SettingsScreen(
                 color = colors.textMuted
             )
         }
+    }
+
+    if (showEqualizer) {
+        wtf.evi.mobile.ui.components.EqualizerBottomSheet(
+            settings = settings,
+            onDismiss = { showEqualizer = false },
+            onToggleEq = onToggleEq,
+            onSelectPreset = onSelectEqPreset,
+            onBandChange = onEqBandChange,
+            onBassBoostChange = onBassBoostChange,
+            onVirtualizerChange = onVirtualizerChange,
+            onResetToFlat = onResetEqToFlat
+        )
     }
 }

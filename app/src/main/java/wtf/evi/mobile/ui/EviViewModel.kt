@@ -60,6 +60,7 @@ data class PlaylistImportOutcome(
 
 data class HomeUiState(
     val loading: Boolean = true,
+    val refreshing: Boolean = false,
     val trendingSongs: List<Song> = emptyList(),
     val communityTrending: List<Song> = emptyList(),
     val radioTracks: List<Song> = emptyList(),
@@ -170,13 +171,15 @@ class EviViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun refreshAll() {
+    fun refreshAll(manualRefresh: Boolean = false) {
         viewModelScope.launch {
             // Only show full loading spinner if we don't already have cached items showing
             val hasContent = _homeState.value.trendingSongs.isNotEmpty() || _homeState.value.newReleases.isNotEmpty()
-            if (!hasContent) {
-                _homeState.value = _homeState.value.copy(loading = true, error = null)
-            }
+            _homeState.value = _homeState.value.copy(
+                loading = !hasContent,
+                refreshing = manualRefresh,
+                error = null
+            )
             val sessionJob = async { container.refreshSessionAndLibrary() }
             val trendingJob = async { runCatching { container.apiClient.getTrending() }.getOrNull() }
             val releasesJob = async { runCatching { container.apiClient.getNewReleases() }.getOrDefault(emptyList()) }
@@ -242,6 +245,7 @@ class EviViewModel(val container: AppContainer) : ViewModel() {
 
             val newState = HomeUiState(
                 loading = false,
+                refreshing = false,
                 trendingSongs = finalTrendingSongs,
                 communityTrending = finalCommunityTrending,
                 radioTracks = finalRadioTracks,

@@ -17,8 +17,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
@@ -40,6 +42,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import wtf.evi.mobile.ListenAlongState
 import wtf.evi.mobile.player.PlaybackUiState
 import wtf.evi.mobile.ui.theme.LocalEviColors
 
@@ -48,6 +52,8 @@ import wtf.evi.mobile.ui.theme.LocalEviColors
 fun MiniPlayer(
     playbackState: PlaybackUiState,
     isLiked: Boolean,
+    listenAlongState: ListenAlongState? = null,
+    onStopListenAlong: (() -> Unit)? = null,
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
@@ -84,6 +90,46 @@ fun MiniPlayer(
             }
             .clickable(onClick = onOpenNowPlaying)
     ) {
+        if (listenAlongState != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.accent.copy(alpha = 0.14f))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Headphones,
+                    contentDescription = null,
+                    tint = colors.accent,
+                    modifier = Modifier.size(13.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (listenAlongState.isPaused) {
+                        "Listening along • ${listenAlongState.friendName} (paused)"
+                    } else {
+                        "Listening along with ${listenAlongState.friendName}"
+                    },
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (onStopListenAlong != null) {
+                    IconButton(onClick = onStopListenAlong, modifier = Modifier.size(22.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Stop listening along",
+                            tint = colors.accent,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()

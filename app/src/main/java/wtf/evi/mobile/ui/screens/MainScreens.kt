@@ -3,9 +3,11 @@ package wtf.evi.mobile.ui.screens
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,6 +51,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -61,6 +64,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -72,6 +76,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,6 +94,7 @@ import wtf.evi.mobile.data.model.User
 import wtf.evi.mobile.data.model.WeeklyPlaylist
 import wtf.evi.mobile.data.network.EviApiClient
 import wtf.evi.mobile.data.network.ImportProgress
+import wtf.evi.mobile.data.store.LocalTracksStore
 import wtf.evi.mobile.player.PlaybackUiState
 import wtf.evi.mobile.ui.HomeUiState
 import wtf.evi.mobile.ui.PlaylistImportOutcome
@@ -95,6 +102,7 @@ import wtf.evi.mobile.ui.SearchUiState
 import wtf.evi.mobile.ui.components.AlbumCard
 import wtf.evi.mobile.ui.components.ArtistCircleCard
 import wtf.evi.mobile.ui.components.ArtworkImage
+import wtf.evi.mobile.ui.components.CollectionOptionsSheet
 import wtf.evi.mobile.ui.components.EviSwirlLogo
 import wtf.evi.mobile.ui.components.SongRow
 import wtf.evi.mobile.ui.theme.LocalEviColors
@@ -123,6 +131,7 @@ private sealed interface JumpBackItem {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     homeState: HomeUiState,
@@ -193,10 +202,15 @@ fun HomeScreen(
         }
     }
 
-    LazyColumn(
+    PullToRefreshBox(
+        isRefreshing = homeState.refreshing,
+        onRefresh = onRefresh,
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.background),
+            .background(colors.background)
+    ) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = bottomPadding + 16.dp)
     ) {
         item {
@@ -681,6 +695,7 @@ fun HomeScreen(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -1140,6 +1155,13 @@ fun ExploreScreen(
     }
 }
 
+private sealed interface LibraryCollectionMenuTarget {
+    data object Liked : LibraryCollectionMenuTarget
+    data object Downloads : LibraryCollectionMenuTarget
+    data class UserPlaylist(val playlist: Playlist) : LibraryCollectionMenuTarget
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LibraryScreen(
     user: User?,
@@ -1171,12 +1193,23 @@ fun LibraryScreen(
     downloadedSongs: List<Song> = emptyList(),
     downloadedIds: Set<String> = emptySet(),
     onOpenDownloads: () -> Unit = {},
-    onOpenFriendProfile: (FriendItem) -> Unit = {}
+    onOpenFriendProfile: (FriendItem) -> Unit = {},
+    onAddCollectionToQueue: (List<Song>) -> Unit = {},
+    onDownloadCollection: (List<Song>) -> Unit = {},
+    onRemoveCollectionDownloads: (List<Song>) -> Unit = {},
+    onRemoveAllDownloads: () -> Unit = {},
+    onRenamePlaylist: (Playlist, String) -> Unit = { _, _ -> },
+    onDeletePlaylist: (Playlist) -> Unit = {},
+    onListenAlongFriend: ((FriendItem) -> Unit)? = null
 ) {
     val colors = LocalEviColors.current
+    val haptics = LocalHapticFeedback.current
     var filterTab by remember { mutableIntStateOf(0) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var showImportDialog by remember { mutableStateOf(false) }
+    var collectionMenuTarget by remember { mutableStateOf<LibraryCollectionMenuTarget?>(null) }
+    var renameTargetPlaylist by remember { mutableStateOf<Playlist?>(null) }
+    var deleteTargetPlaylist by remember { mutableStateOf<Playlist?>(null) }
 
     Column(
         modifier = Modifier
@@ -1327,7 +1360,13 @@ fun LibraryScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(onClick = onOpenLikedSongs)
+                                .combinedClickable(
+                                    onClick = onOpenLikedSongs,
+                                    onLongClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        collectionMenuTarget = LibraryCollectionMenuTarget.Liked
+                                    }
+                                )
                                 .padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1356,7 +1395,13 @@ fun LibraryScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(onClick = onOpenDownloads)
+                                .combinedClickable(
+                                    onClick = onOpenDownloads,
+                                    onLongClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        collectionMenuTarget = LibraryCollectionMenuTarget.Downloads
+                                    }
+                                )
                                 .padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1385,7 +1430,13 @@ fun LibraryScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onOpenPlaylist(playlist) }
+                                .combinedClickable(
+                                    onClick = { onOpenPlaylist(playlist) },
+                                    onLongClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        collectionMenuTarget = LibraryCollectionMenuTarget.UserPlaylist(playlist)
+                                    }
+                                )
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1617,6 +1668,15 @@ fun LibraryScreen(
                                     }
                                 }
                                 if (!friend.isOffline && friendSong != null) {
+                                    if (onListenAlongFriend != null) {
+                                        IconButton(onClick = { onListenAlongFriend(friend) }) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Headphones,
+                                                contentDescription = "Listen along with ${friend.resolvedDisplayName}",
+                                                tint = colors.accent
+                                            )
+                                        }
+                                    }
                                     IconButton(onClick = { onPlaySongs(listOf(friendSong), 0, false) }) {
                                         Icon(
                                             imageVector = Icons.Rounded.PlayArrow,
@@ -1632,6 +1692,115 @@ fun LibraryScreen(
             }
         }
         }
+    }
+
+    collectionMenuTarget?.let { target ->
+        when (target) {
+            LibraryCollectionMenuTarget.Liked -> {
+                val allOffline = likes.isNotEmpty() && likes.all { downloadedIds.contains(it.id) || LocalTracksStore.isLocalSong(it) }
+                val hasRemovable = likes.any { downloadedIds.contains(it.id) }
+                CollectionOptionsSheet(
+                    title = "Liked Songs",
+                    subtitle = "${likes.size} songs",
+                    coverUrl = likes.firstOrNull()?.resolvedCoverUrl(128),
+                    hasSongs = likes.isNotEmpty(),
+                    allDownloaded = allOffline,
+                    hasRemovableDownloads = hasRemovable,
+                    onDismiss = { collectionMenuTarget = null },
+                    onPlay = { onPlaySongs(likes, 0, false) },
+                    onShuffle = { onPlaySongs(likes, 0, true) },
+                    onAddToQueue = { onAddCollectionToQueue(likes) },
+                    onDownloadAll = { onDownloadCollection(likes) },
+                    onRemoveDownloads = { onRemoveCollectionDownloads(likes) }
+                )
+            }
+            LibraryCollectionMenuTarget.Downloads -> {
+                CollectionOptionsSheet(
+                    title = "Downloaded Songs",
+                    subtitle = "${downloadedSongs.size} songs • Offline playback",
+                    coverUrl = downloadedSongs.firstOrNull()?.resolvedCoverUrl(128),
+                    hasSongs = downloadedSongs.isNotEmpty(),
+                    allDownloaded = true,
+                    hasRemovableDownloads = downloadedSongs.isNotEmpty(),
+                    isDownloadsCollection = true,
+                    onDismiss = { collectionMenuTarget = null },
+                    onPlay = { onPlaySongs(downloadedSongs, 0, false) },
+                    onShuffle = { onPlaySongs(downloadedSongs, 0, true) },
+                    onAddToQueue = { onAddCollectionToQueue(downloadedSongs) },
+                    onRemoveDownloads = onRemoveAllDownloads
+                )
+            }
+            is LibraryCollectionMenuTarget.UserPlaylist -> {
+                val pl = playlists.firstOrNull { it.id == target.playlist.id } ?: target.playlist
+                val plSongs = pl.songs
+                val isEditable = !pl.smart && !pl.isShared
+                val allOffline = plSongs.isNotEmpty() && plSongs.all { downloadedIds.contains(it.id) || LocalTracksStore.isLocalSong(it) }
+                val hasRemovable = plSongs.any { downloadedIds.contains(it.id) }
+                CollectionOptionsSheet(
+                    title = pl.name,
+                    subtitle = if (pl.smart) "Smart playlist • ${plSongs.size} songs" else "${plSongs.size} songs",
+                    coverUrl = pl.resolvedCoverUrl(),
+                    hasSongs = plSongs.isNotEmpty(),
+                    allDownloaded = allOffline,
+                    hasRemovableDownloads = hasRemovable,
+                    onDismiss = { collectionMenuTarget = null },
+                    onPlay = { onPlaySongs(plSongs, 0, false) },
+                    onShuffle = { onPlaySongs(plSongs, 0, true) },
+                    onAddToQueue = { onAddCollectionToQueue(plSongs) },
+                    onDownloadAll = { onDownloadCollection(plSongs) },
+                    onRemoveDownloads = { onRemoveCollectionDownloads(plSongs) },
+                    onRename = if (isEditable) { { renameTargetPlaylist = pl } } else null,
+                    onDelete = if (isEditable) { { deleteTargetPlaylist = pl } } else null
+                )
+            }
+        }
+    }
+
+    renameTargetPlaylist?.let { pl ->
+        var newName by remember(pl.id) { mutableStateOf(pl.name) }
+        AlertDialog(
+            onDismissRequest = { renameTargetPlaylist = null },
+            containerColor = colors.surfaceElevated,
+            title = { Text("Rename playlist", color = colors.textPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { newName = it },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val clean = newName.trim()
+                    if (clean.isNotBlank()) {
+                        onRenamePlaylist(pl, clean)
+                        renameTargetPlaylist = null
+                    }
+                }) { Text("Save", color = colors.accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTargetPlaylist = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    deleteTargetPlaylist?.let { pl ->
+        AlertDialog(
+            onDismissRequest = { deleteTargetPlaylist = null },
+            containerColor = colors.surfaceElevated,
+            title = { Text("Delete this playlist?", color = colors.textPrimary) },
+            text = { Text("This will remove \"${pl.name}\" from your Evi library.", color = colors.textSecondary) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val toDelete = pl
+                    deleteTargetPlaylist = null
+                    onDeletePlaylist(toDelete)
+                }) { Text("Delete", color = Color(0xFFFF5A5A)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTargetPlaylist = null }) { Text("Cancel") }
+            }
+        )
     }
 
     if (showCreateDialog) {

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Downloading
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -39,8 +40,10 @@ import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -174,6 +177,7 @@ fun SongRow(
     trackNumber: Int? = null,
     showArtwork: Boolean = true,
     isDownloaded: Boolean = false,
+    trailingLabel: String? = null,
     onRemoveClick: (() -> Unit)? = null
 ) {
     val colors = LocalEviColors.current
@@ -292,6 +296,16 @@ fun SongRow(
             }
         }
 
+        if (!trailingLabel.isNullOrBlank()) {
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = trailingLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textMuted,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
         IconButton(onClick = onToggleLike, modifier = Modifier.size(38.dp)) {
             Icon(
                 imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
@@ -795,6 +809,133 @@ fun RemoveFromPlaylistSheet(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CollectionOptionsSheet(
+    title: String,
+    subtitle: String,
+    coverUrl: String?,
+    hasSongs: Boolean,
+    allDownloaded: Boolean,
+    hasRemovableDownloads: Boolean,
+    isDownloadsCollection: Boolean = false,
+    onDismiss: () -> Unit,
+    onPlay: () -> Unit,
+    onShuffle: () -> Unit,
+    onAddToQueue: () -> Unit,
+    onDownloadAll: (() -> Unit)? = null,
+    onRemoveDownloads: (() -> Unit)? = null,
+    onRename: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null
+) {
+    val colors = LocalEviColors.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surface,
+        contentColor = colors.textPrimary
+    ) {
+        Column(modifier = Modifier.padding(bottom = 24.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ArtworkImage(
+                    url = coverUrl,
+                    contentDescription = title,
+                    modifier = Modifier.size(54.dp),
+                    shape = RoundedCornerShape(8.dp)
+                )
+                Spacer(modifier = Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 6.dp))
+
+            if (hasSongs) {
+                SheetActionItem(
+                    icon = Icons.Rounded.PlayArrow,
+                    label = "Play",
+                    onClick = { onDismiss(); onPlay() }
+                )
+                SheetActionItem(
+                    icon = Icons.Rounded.Shuffle,
+                    label = "Shuffle",
+                    onClick = { onDismiss(); onShuffle() }
+                )
+                SheetActionItem(
+                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                    label = "Add all to queue",
+                    onClick = { onDismiss(); onAddToQueue() }
+                )
+            }
+            if (!isDownloadsCollection && hasSongs) {
+                if (allDownloaded) {
+                    if (hasRemovableDownloads && onRemoveDownloads != null) {
+                        SheetActionItem(
+                            icon = Icons.Rounded.DeleteOutline,
+                            label = "Remove offline downloads",
+                            iconTint = colors.textSecondary,
+                            onClick = { onDismiss(); onRemoveDownloads() }
+                        )
+                    } else {
+                        SheetActionItem(
+                            icon = Icons.Rounded.DownloadDone,
+                            label = "Saved on device",
+                            iconTint = colors.accent,
+                            onClick = onDismiss
+                        )
+                    }
+                } else if (onDownloadAll != null) {
+                    SheetActionItem(
+                        icon = Icons.Rounded.Download,
+                        label = "Download for offline listening",
+                        onClick = { onDismiss(); onDownloadAll() }
+                    )
+                }
+            } else if (isDownloadsCollection && hasSongs && onRemoveDownloads != null) {
+                SheetActionItem(
+                    icon = Icons.Rounded.DeleteOutline,
+                    label = "Remove all offline downloads",
+                    iconTint = Color(0xFFFF5A5A),
+                    onClick = { onDismiss(); onRemoveDownloads() }
+                )
+            }
+            if (onRename != null) {
+                SheetActionItem(
+                    icon = Icons.Rounded.Edit,
+                    label = "Rename playlist",
+                    onClick = { onDismiss(); onRename() }
+                )
+            }
+            if (onDelete != null) {
+                SheetActionItem(
+                    icon = Icons.Rounded.DeleteOutline,
+                    label = "Delete playlist",
+                    iconTint = Color(0xFFFF5A5A),
+                    onClick = { onDismiss(); onDelete() }
+                )
             }
         }
     }

@@ -20,6 +20,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +28,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.Cache
 import okhttp3.ConnectionPool
@@ -53,9 +56,19 @@ import wtf.evi.mobile.data.store.LocalMp3ImportOutcome
 import wtf.evi.mobile.data.store.LocalTracksStore
 import wtf.evi.mobile.data.store.PlaybackStateStore
 import wtf.evi.mobile.data.store.SettingsStore
+import wtf.evi.mobile.player.EviEqualizerAudioProcessor
 import java.io.File
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+
+data class ListenAlongState(
+    val targetCode: String = "",
+    val targetId: String = "",
+    val friendName: String = "",
+    val friendAvatarUrl: String = "",
+    val currentSong: Song? = null,
+    val isPaused: Boolean = false
+)
 
 data class PlaylistImportUiState(
     val isImporting: Boolean = false,
@@ -189,8 +202,15 @@ class AppContainer(context: Context) {
     val apiClient = EviApiClient(httpClient, cookieJar)
     val downloadManager = DownloadManager(context, downloadHttpClient, downloadStore)
     val ytDlpFallbackResolver = YtDlpFallbackResolver(appContext, downloadHttpClient)
+    val equalizerProcessor = EviEqualizerAudioProcessor()
 
     init {
+        equalizerProcessor.updateSettings(settingsStore.settings.value)
+        appScope.launch {
+            settingsStore.settings.collectLatest { updated ->
+                equalizerProcessor.updateSettings(updated)
+            }
+        }
         // Purge all legacy ExoPlayer SimpleCache directories from older builds off the main thread
         // so corrupted spans/SQLite files never occupy storage; streaming now uses lock-free RAM caching.
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
@@ -245,6 +265,91 @@ class AppContainer(context: Context) {
     private val _playlistImportState = MutableStateFlow(PlaylistImportUiState())
     val playlistImportState: StateFlow<PlaylistImportUiState> = _playlistImportState.asStateFlow()
     private var activeImportJob: Job? = null
+
+    private val _listenAlongState = MutableStateFlow<ListenAlongState?>(null)
+    val listenAlongState: StateFlow<ListenAlongState?> = _listenAlongState.asStateFlow()
+    private var listenAlongJob: Job? = null
+    @Volatile
+    var listenAlongSyncCallback: ((Song, Long, Boolean) -> Unit)? = null
+
+    fun startListeningAlong(
+        targetCode: String,
+        targetId: String,
+        friendName: String,
+        friendAvatarUrl: String,
+        initialSong: Song?,
+        initialPlaying: Boolean = true,
+        initialPositionMs: Long = 0L
+    ) {
+        val resolvedTarget = targetCode.ifBlank { targetId }
+        if (resolvedTarget.isBlank()) return
+        listenAlongJob?.cancel()
+        _listenAlongState.value = ListenAlongState(
+            targetCode = targetCode,
+            targetId = targetId,
+            friendName = friendName,
+            friendAvatarUrl = friendAvatarUrl,
+            currentSong = initialSong,
+            isPaused = !initialPlaying
+        )
+        var lastSyncedSongId = initialSong?.id.orEmpty()
+        if (initialSong != null) {
+            listenAlongSyncCallback?.invoke(initialSong, initialPositionMs, true)
+        }
+        listenAlongJob = appScope.launch {
+            emitToast("Listening along with $friendName")
+            while (currentCoroutineContext().isActive) {
+                delay(6_000L)
+                val friendsResp = runCatching { apiClient.getFriendsData() }.getOrNull()
+                if (friendsResp != null) {
+                    _friends.value = friendsResp.friends
+                    _friendRequests.value = friendsResp.requests
+                }
+                val matchedFriend = _friends.value.firstOrNull { fr ->
+                    (targetId.isNotBlank() && fr.resolvedId == targetId) ||
+                        (targetCode.isNotBlank() && fr.resolvedCode.equals(targetCode, ignoreCase = true))
+                }
+                var latestSong = matchedFriend?.takeIf { !it.isOffline }?.resolvedSong
+                var latestPlaying = matchedFriend?.nowPlaying?.playing ?: (matchedFriend?.playing ?: false)
+                var latestPosMs = matchedFriend?.nowPlaying?.positionMs ?: 0L
+
+                if (latestSong == null || matchedFriend == null) {
+                    val prof = runCatching { apiClient.getProfile(resolvedTarget) }.getOrNull()
+                    val profSong = prof?.nowPlaying?.song?.takeIf { it.id.isNotBlank() }?.toSong()
+                    if (profSong != null) {
+                        latestSong = profSong
+                        latestPlaying = prof.nowPlaying.playing
+                        latestPosMs = prof.nowPlaying.positionMs
+                    }
+                }
+
+                val nextSong = latestSong
+                if (nextSong != null && nextSong.id.isNotBlank()) {
+                    val changed = nextSong.id != lastSyncedSongId
+                    _listenAlongState.value = _listenAlongState.value?.copy(
+                        currentSong = nextSong,
+                        isPaused = !latestPlaying
+                    )
+                    if (changed) {
+                        lastSyncedSongId = nextSong.id
+                        listenAlongSyncCallback?.invoke(nextSong, latestPosMs, true)
+                    }
+                } else if (matchedFriend?.isOffline == true) {
+                    _listenAlongState.value = _listenAlongState.value?.copy(isPaused = true)
+                }
+            }
+        }
+    }
+
+    fun stopListeningAlong(silent: Boolean = false) {
+        val wasActive = _listenAlongState.value != null
+        listenAlongJob?.cancel()
+        listenAlongJob = null
+        _listenAlongState.value = null
+        if (wasActive && !silent) {
+            emitToast("Stopped listening along")
+        }
+    }
 
     fun updateImportInputs(urlInput: String? = null, mp3PlaylistName: String? = null) {
         val cur = _playlistImportState.value
@@ -773,6 +878,7 @@ class AppContainer(context: Context) {
     }
 
     suspend fun signOut() {
+        stopListeningAlong(silent = true)
         apiClient.logout()
         _currentUser.value = null
         _likes.value = emptyList()

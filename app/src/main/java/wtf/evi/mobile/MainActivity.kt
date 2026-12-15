@@ -178,6 +178,7 @@ private fun EviRootApp(
     val friendRequests by container.friendRequests.collectAsState()
     val sleepTimerRemainingMs by container.sleepTimerRemainingMs.collectAsState()
     val playlistImportState by container.playlistImportState.collectAsState()
+    val listenAlongState by container.listenAlongState.collectAsState()
     val downloadedSongs by container.downloadStore.downloadedSongs.collectAsState()
     val downloadedSongIds by container.downloadStore.downloadedSongIds.collectAsState()
     val downloadProgress by container.downloadStore.downloadProgress.collectAsState()
@@ -204,6 +205,15 @@ private fun EviRootApp(
     LaunchedEffect(Unit) {
         container.toastEvents.collectLatest { msg ->
             snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    DisposableEffect(playbackController) {
+        container.listenAlongSyncCallback = { track, posMs, _ ->
+            playbackController.playListenAlongTrack(track, posMs)
+        }
+        onDispose {
+            container.listenAlongSyncCallback = null
         }
     }
 
@@ -245,11 +255,36 @@ private fun EviRootApp(
             LocalTracksStore.isLocalSong(target) || downloadedSongIds.contains(target.id)
         )
         if (!isLocallyPlayable && container.currentUser.value == null && !container.cookieJar.hasSession.value) {
-            pendingPlayAction = { playbackController.playQueue(songs, index, shuffle) }
+            pendingPlayAction = {
+                container.stopListeningAlong(silent = true)
+                playbackController.playQueue(songs, index, shuffle)
+            }
             showAuthSheet = true
             return
         }
+        container.stopListeningAlong(silent = true)
         playbackController.playQueue(songs, index, shuffle)
+    }
+
+    fun toggleListenAlongWithFriend(friend: wtf.evi.mobile.data.model.FriendItem) {
+        val cur = listenAlongState
+        val isSame = cur != null && (
+            cur.targetId == friend.resolvedId ||
+                (friend.resolvedCode.isNotBlank() && cur.targetCode.equals(friend.resolvedCode, ignoreCase = true))
+            )
+        if (isSame) {
+            container.stopListeningAlong()
+        } else {
+            container.startListeningAlong(
+                targetCode = friend.resolvedCode,
+                targetId = friend.resolvedId,
+                friendName = friend.resolvedDisplayName,
+                friendAvatarUrl = friend.resolvedAvatarUrl(128),
+                initialSong = friend.resolvedSong,
+                initialPlaying = friend.nowPlaying?.playing ?: friend.playing,
+                initialPositionMs = friend.nowPlaying?.positionMs ?: 0L
+            )
+        }
     }
 
     val currentCover = playbackState.currentSong?.resolvedCoverUrl(256)
@@ -284,6 +319,8 @@ private fun EviRootApp(
                         MiniPlayer(
                             playbackState = playbackState,
                             isLiked = likedIds.contains(playbackState.currentSong?.id),
+                            listenAlongState = listenAlongState,
+                            onStopListenAlong = { container.stopListeningAlong() },
                             onOpenNowPlaying = { showNowPlaying = true },
                             onTogglePlayPause = { playbackController.togglePlayPause() },
                             onSkipNext = { playbackController.skipNext() },
@@ -542,7 +579,22 @@ private fun EviRootApp(
                                 onOpenProfile = { targetCode, hint ->
                                     backStack.add(DetailRoute.UserProfileRoute(targetCode, hint))
                                 },
-                                onCopyToast = container::emitToast
+                                onCopyToast = container::emitToast,
+                                friendsList = friends,
+                                showRepeatPlaysInRecent = settings.showRepeatPlaysInRecent,
+                                listenAlongState = listenAlongState,
+                                onStartListenAlong = { friend, pUser, song, isPlaying, posMs ->
+                                    container.startListeningAlong(
+                                        targetCode = friend?.resolvedCode?.takeIf { it.isNotBlank() } ?: pUser.code.ifBlank { pUser.id },
+                                        targetId = friend?.resolvedId?.takeIf { it.isNotBlank() } ?: pUser.id,
+                                        friendName = friend?.resolvedDisplayName?.takeIf { it.isNotBlank() } ?: pUser.label,
+                                        friendAvatarUrl = friend?.resolvedAvatarUrl(128) ?: pUser.resolvedAvatarUrl(128),
+                                        initialSong = song,
+                                        initialPlaying = isPlaying,
+                                        initialPositionMs = posMs
+                                    )
+                                },
+                                onStopListenAlong = { container.stopListeningAlong() }
                             )
                         }
                         is DetailRoute.SettingsRoute -> {
@@ -561,7 +613,14 @@ private fun EviRootApp(
                                     playbackController.refreshStreamQuality()
                                 },
                                 onSetSleepTimer = playbackController::setSleepTimer,
-                                onToggleAutoplay = container.settingsStore::setAutoplayRadio
+                                onToggleAutoplay = container.settingsStore::setAutoplayRadio,
+                                onToggleRepeatRecent = container.settingsStore::setShowRepeatPlaysInRecent,
+                                onToggleEq = container.settingsStore::setEqEnabled,
+                                onSelectEqPreset = container.settingsStore::setEqPreset,
+                                onEqBandChange = container.settingsStore::setEqBand,
+                                onBassBoostChange = container.settingsStore::setBassBoostStrength,
+                                onVirtualizerChange = container.settingsStore::setVirtualizerStrength,
+                                onResetEqToFlat = container.settingsStore::resetEqualizer
                             )
                         }
                     }
@@ -577,7 +636,7 @@ private fun EviRootApp(
                             likedIds = likedIds,
                             playbackState = playbackState,
                             bottomPadding = contentBottomPadding,
-                            onRefresh = vm::refreshAll,
+                            onRefresh = { vm.refreshAll(manualRefresh = true) },
                             onOpenSignIn = { showAuthSheet = true },
                             onOpenSettings = { backStack.add(DetailRoute.SettingsRoute) },
                             onPlaySongs = ::playWithAuthCheck,
@@ -615,16 +674,16 @@ private fun EviRootApp(
                             friendRequests = friendRequests,
                             bottomPadding = contentBottomPadding,
                             onOpenSignIn = { showAuthSheet = true },
-                            onRefresh = {
-                                scope.launch { container.refreshFriends() }
-                            },
+                            onRefresh = { container.refreshFriends() },
                             onLoadSuggestions = vm::loadFriendSuggestions,
                             onFriendAction = { action, target -> container.sendFriendAction(action, target) },
                             onPlaySongs = ::playWithAuthCheck,
                             onOpenProfile = { codeOrId, hint ->
                                 backStack.add(DetailRoute.UserProfileRoute(codeOrId, hint))
                             },
-                            onCopyToast = container::emitToast
+                            onCopyToast = container::emitToast,
+                            listenAlongState = listenAlongState,
+                            onToggleListenAlong = ::toggleListenAlongWithFriend
                         )
                         3 -> LibraryScreen(
                             user = user,
@@ -656,7 +715,14 @@ private fun EviRootApp(
                             onOpenDownloads = { backStack.add(DetailRoute.DownloadedSongsRoute) },
                             onOpenFriendProfile = { fr ->
                                 backStack.add(DetailRoute.UserProfileRoute(fr.resolvedCode, fr.resolvedDisplayName))
-                            }
+                            },
+                            onAddCollectionToQueue = { songs -> playbackController.addToQueue(songs) },
+                            onDownloadCollection = { songs -> container.downloadManager.downloadSongs(songs, settings.audioQuality) },
+                            onRemoveCollectionDownloads = { songs -> container.downloadManager.deleteDownloads(songs) },
+                            onRemoveAllDownloads = { container.downloadManager.deleteAllDownloads() },
+                            onRenamePlaylist = { pl, newName -> scope.launch { container.renamePlaylist(pl, newName) } },
+                            onDeletePlaylist = { pl -> scope.launch { container.deletePlaylist(pl.id) } },
+                            onListenAlongFriend = ::toggleListenAlongWithFriend
                         )
                         4 -> ProfileScreen(
                             isOwnTab = true,
@@ -687,7 +753,22 @@ private fun EviRootApp(
                             onOpenProfile = { codeOrId, hint ->
                                 backStack.add(DetailRoute.UserProfileRoute(codeOrId, hint))
                             },
-                            onCopyToast = container::emitToast
+                            onCopyToast = container::emitToast,
+                            friendsList = friends,
+                            showRepeatPlaysInRecent = settings.showRepeatPlaysInRecent,
+                            listenAlongState = listenAlongState,
+                            onStartListenAlong = { friend, pUser, song, isPlaying, posMs ->
+                                container.startListeningAlong(
+                                    targetCode = friend?.resolvedCode?.takeIf { it.isNotBlank() } ?: pUser.code.ifBlank { pUser.id },
+                                    targetId = friend?.resolvedId?.takeIf { it.isNotBlank() } ?: pUser.id,
+                                    friendName = friend?.resolvedDisplayName?.takeIf { it.isNotBlank() } ?: pUser.label,
+                                    friendAvatarUrl = friend?.resolvedAvatarUrl(128) ?: pUser.resolvedAvatarUrl(128),
+                                    initialSong = song,
+                                    initialPlaying = isPlaying,
+                                    initialPositionMs = posMs
+                                )
+                            },
+                            onStopListenAlong = { container.stopListeningAlong() }
                         )
                     }
                 }
@@ -702,6 +783,14 @@ private fun EviRootApp(
                 sleepTimerRemainingMs = sleepTimerRemainingMs,
                 lyrics = currentLyrics,
                 lyricsLoading = lyricsLoading,
+                listenAlongState = listenAlongState,
+                onStopListenAlong = { container.stopListeningAlong() },
+                onToggleEq = container.settingsStore::setEqEnabled,
+                onSelectEqPreset = container.settingsStore::setEqPreset,
+                onEqBandChange = container.settingsStore::setEqBand,
+                onBassBoostChange = container.settingsStore::setBassBoostStrength,
+                onVirtualizerChange = container.settingsStore::setVirtualizerStrength,
+                onResetEqToFlat = container.settingsStore::resetEqualizer,
                 startWithLyrics = openWithLyrics,
                 onDismiss = {
                     showNowPlaying = false

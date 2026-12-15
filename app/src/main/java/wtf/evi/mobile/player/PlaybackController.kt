@@ -257,6 +257,26 @@ class PlaybackController(
         syncFromPlayer(mc, fullQueueRefresh = true)
     }
 
+    fun playListenAlongTrack(song: Song, startPositionMs: Long = 0L) {
+        val mc = controller ?: return
+        val curId = _state.value.currentSong?.id
+        if (curId == song.id && mc.playbackState != Player.STATE_IDLE) {
+            if (!mc.isPlaying) mc.play()
+            return
+        }
+        val safePos = startPositionMs.coerceAtLeast(0L)
+        pendingSkipJob?.cancel()
+        pendingSkipTargetIndex = null
+        pendingQueueLoad = null
+        cachedQueue = emptyList()
+        val item = toMediaItemWithOfflineCheck(song)
+        mc.shuffleModeEnabled = false
+        mc.setMediaItems(listOf(item), 0, safePos)
+        mc.prepare()
+        mc.play()
+        syncFromPlayer(mc, fullQueueRefresh = true)
+    }
+
     private fun scheduleQueueLoad(songs: List<Song>, startIndex: Int, shuffle: Boolean, delayMs: Long) {
         val safeIdx = startIndex.coerceIn(0, songs.lastIndex)
         pendingSkipJob?.cancel()

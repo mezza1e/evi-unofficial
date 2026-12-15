@@ -7,9 +7,9 @@ import sys
 
 owner = "mezza1e"
 repo = "evi-unofficial"
-tag_name = "v1.0.21"
-release_title = "Evi Unofficial v1.0.21"
-apk_name = "Evi-Unofficial-1.0.21.apk"
+tag_name = "v1.0.22"
+release_title = "Evi Unofficial v1.0.22"
+apk_name = "Evi-Unofficial-1.0.22.apk"
 apk_path = os.path.join(os.path.dirname(__file__), apk_name)
 
 if not os.path.exists(apk_path):
@@ -47,20 +47,27 @@ headers = {
 }
 
 # 3. Prepare Release Description
-release_body = f"""## 🎵 Evi Unofficial v1.0.21
+release_body = f"""## 🎵 Evi Unofficial v1.0.22
 
-Fixes offline download progress getting stuck on playlists with YouTube-imported tracks and adds live instant search inside playlists.
+Major quality-of-life, social, badge icon, and pure-PCM Equalizer update.
 
-### ✨ What's Fixed & Improved:
-- ⬇️ **Reliable Offline Downloads for Imported YouTube & Evi Playlists (`DownloadStore.kt`, `DownloadManager.kt`, `DetailScreens.kt`, `EviComponents.kt`)**:
-  - Made `_downloadProgress` updates atomic via `StateFlow.update {{}}` so 6 parallel download workers never overwrite each other's cleanup and leave `"Downloading..."` spinning indefinitely.
-  - Added guaranteed `finally` progress cleanup + finite `75s` `callTimeout` (`25s` `readTimeout`) on `downloadHttpClient`.
-  - Recognizes on-device YouTube (`yt-dlp`) and imported MP3 tracks (`LocalTracksStore.isLocalSong`) as already stored offline across playlist progress counts, checkmarks, and 3-dot track menus (`Saved locally on device`), so playlists show live `Downloading (X/Y)` progress and transition cleanly to `Downloaded`.
-- 🔍 **Instant Live In-Playlist Search (`DetailScreens.kt`)**:
-  - Added a live `"Search in playlist..."` filter bar inside playlists, Liked Songs, Downloaded Songs, and mixes that filters tracks by title, artist, or album on every keystroke without pressing Enter.
+### ✨ What's New & Fixed:
+- 🎚️ **Safe Pure-PCM Software Equalizer (`EviEqualizerAudioProcessor.kt`, `EqualizerSheet.kt`)**:
+  - Restores the 5-band Equalizer (`60 Hz`–`14 kHz`), 15 presets, Bass Boost low-shelf filter, and Surround stereo width directly in Media3's software PCM `AudioProcessor` pipeline — with zero Android `AudioEffect` HAL hooks and soft-knee headroom limiting so rapid track skips and high boosts never mute or screech.
+- 🎧 **Friend "Listen Along" + Idle/Yellow Profile Fix (`EviApplication.kt`, `FriendsAndProfileScreens.kt`, `MiniPlayer.kt`, `NowPlayingSheet.kt`)**:
+  - Added **Listen Along** from both the Friends tab and Friend Profiles to follow what a friend is listening to live across automatic song changes (with a live MiniPlayer & Now Playing indicator + Stop toggle).
+  - Fixed friend profiles so both green (`online`) and yellow (`idle`) friends show their active listening card and Listen / Listen Along options consistently.
+- 🔄 **Home & Friends Pull-to-Refresh (`MainScreens.kt`, `FriendsAndProfileScreens.kt`)**:
+  - Swipe down to refresh on both the Home screen and Friends screen just like Profiles.
+- 📋 **Press-and-Hold Library Management (`MainScreens.kt`, `EviComponents.kt`)**:
+  - Press and hold Liked Songs, Downloaded Songs, or any playlist in Library to Play, Shuffle, Queue, Download/Remove offline copies, Rename, or Delete.
+- 🏅 **Official Evi Badge Vectors (`OfficialBadgeIcons.kt`) & Profile Polish (`FriendsAndProfileScreens.kt`, `DetailScreens.kt`)**:
+  - Replaced generic badge icons with exact vector paths from the official Evi desktop client.
+  - Moved `Top songs` play counts cleanly onto the right side of each song row instead of underneath.
+  - Added **Show repeat plays in Recently Played** toggle in Settings (turned **OFF by default** so repeating a song doesn't spam Profile Recently Played).
 
 ### 🔒 Verification:
-- Built and verified via `./gradlew.bat testDebugUnitTest assembleRelease` and live end-to-end UI testing on `JayDroid_API35`.
+- Verified via `./gradlew.bat testDebugUnitTest --rerun-tasks assembleRelease` (including multi-frequency DSP energy/bypass/clipping/stress tests in `EqualizerAudioDspTest.kt`) and live UI testing on `JayDroid_API35`.
 - **File**: `{apk_name}`
 - **SHA-256 Checksum**:
   `{sha256_hash}`
