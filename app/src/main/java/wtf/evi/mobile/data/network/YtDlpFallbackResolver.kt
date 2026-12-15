@@ -19,9 +19,10 @@ import wtf.evi.mobile.data.model.ImportedTrack
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -47,13 +48,17 @@ class YtDlpFallbackResolver(
     private val initMutex = Mutex()
     private val initialized = AtomicBoolean(false)
     private val attemptedSelfUpdate = AtomicBoolean(false)
-    private val activeProcessId = AtomicReference<String?>(null)
+    private val activeProcessIds = ConcurrentHashMap.newKeySet<String>()
     private val ioExecutor = Executors.newCachedThreadPool { runnable ->
         Thread(runnable, "evi-ytdlp-worker").apply { isDaemon = true }
+    }
+    private val watchdogExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "evi-ytdlp-watchdog").apply { isDaemon = true }
     }
 
     companion object {
         private const val TAG = "EviYtDlp"
+        private const val TRACK_TIMEOUT_SECONDS = 75L
         private val AUDIO_EXTENSIONS = setOf("m4a", "mp4", "webm", "opus", "ogg", "aac", "mp3", "flac", "wav")
         private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp")
 
@@ -73,9 +78,18 @@ class YtDlpFallbackResolver(
     }
 
     fun cancelActiveProcess() {
-        val currentId = activeProcessId.getAndSet(null) ?: return
-        runCatching { YoutubeDL.getInstance().destroyProcessById(currentId) }
+        cancelActiveProcesses()
     }
+
+    fun cancelActiveProcesses() {
+        val ids = activeProcessIds.toList()
+        activeProcessIds.clear()
+        for (id in ids) {
+            runCatching { YoutubeDL.getInstance().destroyProcessById(id) }
+        }
+    }
+
+    suspend fun preWarm(): Boolean = ensureInitialized()
 
     private suspend fun ensureInitialized(): Boolean = withContext(Dispatchers.IO) {
         if (initialized.get()) return@withContext true
@@ -164,9 +178,17 @@ class YtDlpFallbackResolver(
     private suspend fun runBlockingCancellable(target: String, jobDir: File): ExecutionAttempt {
         return suspendCancellableCoroutine { cont ->
             val processId = "evi_ytdlp_${UUID.randomUUID()}"
-            activeProcessId.set(processId)
+            activeProcessIds.add(processId)
+            val watchdog = watchdogExecutor.schedule({
+                if (activeProcessIds.remove(processId)) {
+                    Log.w(TAG, "YoutubeDL timed out after ${TRACK_TIMEOUT_SECONDS}s for $target; destroying $processId")
+                    runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
+                }
+            }, TRACK_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+
             cont.invokeOnCancellation {
-                activeProcessId.compareAndSet(processId, null)
+                watchdog.cancel(false)
+                activeProcessIds.remove(processId)
                 runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
                 runCatching { jobDir.deleteRecursively() }
             }
@@ -214,7 +236,8 @@ class YtDlpFallbackResolver(
                         }
                     }
                 } finally {
-                    activeProcessId.compareAndSet(processId, null)
+                    watchdog.cancel(false)
+                    activeProcessIds.remove(processId)
                 }
             }
         }

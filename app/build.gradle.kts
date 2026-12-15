@@ -13,8 +13,8 @@ android {
         applicationId = "wtf.evi.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 118
-        versionName = "1.0.18"
+        versionCode = 119
+        versionName = "1.0.19"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")

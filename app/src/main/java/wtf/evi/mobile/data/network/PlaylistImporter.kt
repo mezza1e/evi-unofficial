@@ -1210,19 +1210,20 @@ object PlaylistImportMatcher {
                 .trim()
 
             val queries = buildList {
-                // Clean title + primary artist avoids upstream search poisoning by "(Prod. ...)" tags
-                if (simplifiedTitle.isNotBlank() || primaryArtist.isNotBlank()) {
-                    add("$simplifiedTitle $primaryArtist".trim())
-                }
                 if (isRetryPass) {
                     if (primaryArtist.isNotBlank() && simplifiedTitle.isNotBlank()) {
                         add("$primaryArtist $simplifiedTitle")
                     }
-                    if (track.title.isNotBlank()) add(track.title.trim())
                     if (simplifiedTitle.isNotBlank() &&
                         (simplifiedTitle.contains(' ') || simplifiedTitle.length >= 4)
                     ) {
                         add(simplifiedTitle)
+                    }
+                    if (isEmpty() && track.title.isNotBlank()) add(track.title.trim())
+                } else {
+                    // Clean title + primary artist avoids upstream search poisoning by "(Prod. ...)" tags
+                    if (simplifiedTitle.isNotBlank() || primaryArtist.isNotBlank()) {
+                        add("$simplifiedTitle $primaryArtist".trim())
                     }
                 }
             }.distinct().filter { it.isNotBlank() }

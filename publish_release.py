@@ -7,9 +7,9 @@ import sys
 
 owner = "mezza1e"
 repo = "evi-unofficial"
-tag_name = "v1.0.18"
-release_title = "Evi Unofficial v1.0.18"
-apk_name = "Evi-Unofficial-1.0.18.apk"
+tag_name = "v1.0.19"
+release_title = "Evi Unofficial v1.0.19"
+apk_name = "Evi-Unofficial-1.0.19.apk"
 apk_path = os.path.join(os.path.dirname(__file__), apk_name)
 
 if not os.path.exists(apk_path):
@@ -47,19 +47,21 @@ headers = {
 }
 
 # 3. Prepare Release Description
-release_body = f"""## 🎵 Evi Unofficial v1.0.18
+release_body = f"""## 🎵 Evi Unofficial v1.0.19
 
-Fixes playlist imports getting stuck mid-match (such as stalling around `14/73` for 10+ minutes under rate-limits or heavy multi-artist album bursts) and hands unmatched tracks to on-device `yt-dlp` cleanly without blocking.
+Eliminates overnight / background playlist import stalls with an Android Foreground Service (`WakeLock` + `WifiLock`), persistent app-level import state, a 75s per-track `yt-dlp` watchdog, 2x parallel `yt-dlp` extraction, and leaner Pass-2 search retries.
 
 ### ✨ What's Fixed:
-- ⚡ **No More Playlist Import Stalls (`PlaylistImporter.kt`, `EviApiClient.kt`, `EviViewModel.kt`)**:
-  - **Pre-matched Fast-Path**: Reuses valid `track.song` catalog matches returned by `/api/import` immediately in `0 ms` instead of re-querying `/api/search` for every track.
-  - **Tamed Artist Catalog Seeding**: Limits background artist seeding to `topSongs` + 2 albums (with 150ms spacing, 10s timeout, and a 4-artist session budget) so multi-artist playlists do not burst 60+ requests at once and trigger Cloudflare/`429` rate limits around track `14`.
-  - **Bounded Retries & Rate-Limit Circuit Breaker**: Caps per-query HTTP `429` waits (`<= 10s`, max `3` attempts instead of `30`), enforces a `15s` per-search timeout, paces search calls politely at `350ms`, and trips a circuit breaker after 3 consecutive rate-limited tracks so remaining tracks fall through to on-device `yt-dlp` instead of stalling for 10+ minutes.
-  - **Strict Ordered Progress**: Dispatches `ImportProgress` sequentially without reordering coroutines.
+- 🛡️ **Overnight & Screen-Off Import Resilience (`PlaylistImportService.kt`, `EviApplication.kt`, `MainScreens.kt`)**:
+  - Runs playlist imports inside `AppContainer` (`appScope`) backed by `PlaylistImportService` (`foregroundServiceType="dataSync"`) holding a `PARTIAL_WAKE_LOCK` and `WifiLock` with a live progress/cancel notification so Android Doze or locking the screen overnight will no longer throttle or suspend downloads.
+  - Moves `PlaylistImportUiState` (`StateFlow`) out of local Compose dialog state into `AppContainer` and adds a live Library import banner so rotating, switching tabs, or unlocking the phone next morning always reflects live progress and finished playlists without freezing on stale dialog state.
+- ⚡ **Faster, Watchdog-Protected `yt-dlp` & Pass-2 (`YtDlpFallbackResolver.kt`, `PlaylistImporter.kt`)**:
+  - Adds a **75s wall-clock watchdog** (`destroyProcessById`) per `yt-dlp` extraction so no single stalled video stream or Python subprocess can hang an entire import overnight.
+  - Pre-warms `YoutubeDL` once cleanly and downloads remaining unmatched tracks with **2 concurrent workers** (`~2x` faster fallback completion).
+  - Trims Pass-2 retry queries to at most 2 non-duplicate variants, cutting Pass-2 catalog verification time roughly in half.
 
 ### 🔒 Verification:
-- Built and verified via `./gradlew.bat testDebugUnitTest assembleRelease` and live emulator verification on `JayDroid_API35`.
+- Built and verified via `./gradlew.bat testDebugUnitTest assembleRelease` and end-to-end live import verification on `JayDroid_API35`.
 - **File**: `{apk_name}`
 - **SHA-256 Checksum**:
   `{sha256_hash}`

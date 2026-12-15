@@ -446,22 +446,9 @@ class EviViewModel(val container: AppContainer) : ViewModel() {
     fun importMp3Files(
         uris: List<Uri>,
         playlistName: String,
-        onDone: (PlaylistImportOutcome) -> Unit
+        onDone: (PlaylistImportOutcome) -> Unit = {}
     ) {
-        importJob?.cancel()
-        importJob = viewModelScope.launch {
-            val result = container.importMp3Files(uris, playlistName)
-            result.onSuccess { outcome ->
-                val summary = if (outcome.skippedCount > 0) {
-                    "Imported ${outcome.importedCount} MP3 file(s) into \"${outcome.playlist.name}\" (${outcome.skippedCount} couldn't be read)."
-                } else {
-                    "Imported ${outcome.importedCount} MP3 ${if (outcome.importedCount == 1) "file" else "files"} into \"${outcome.playlist.name}\"."
-                }
-                onDone(PlaylistImportOutcome(message = summary, playlist = outcome.playlist))
-            }.onFailure { err ->
-                onDone(PlaylistImportOutcome(message = err.message ?: "MP3 import failed"))
-            }
-        }
+        container.startMp3Import(uris, playlistName)
     }
 
     private suspend fun buildCommunityTrendingAndRadio(
@@ -620,113 +607,16 @@ class EviViewModel(val container: AppContainer) : ViewModel() {
         Triple(communityTrending, radioTracks, trendingSearchSongs)
     }
 
-    private var importJob: Job? = null
-
     fun cancelPlaylistImport() {
-        importJob?.cancel()
-        importJob = null
-        container.ytDlpFallbackResolver.cancelActiveProcess()
+        container.cancelPlaylistImport()
     }
 
     fun importPlaylistUrl(
         url: String,
         onProgress: (ImportProgress) -> Unit = {},
-        onDone: (PlaylistImportOutcome) -> Unit
+        onDone: (PlaylistImportOutcome) -> Unit = {}
     ) {
-        importJob?.cancel()
-        container.ytDlpFallbackResolver.cancelActiveProcess()
-        importJob = viewModelScope.launch {
-            try {
-                val imported = container.apiClient.importPlaylistFromUrl(
-                    rawUrl = url,
-                    onProgress = { progress ->
-                        onProgress(progress)
-                    }
-                )
-                val fallbackTargets = imported.unmatchedTracks.filter {
-                    it.sourceUrl.isNotBlank() || it.title.isNotBlank()
-                }
-                if (imported.matchedSongs.isEmpty() && fallbackTargets.isEmpty()) {
-                    val emptyMsg = imported.warning?.takeIf { it.isNotBlank() }
-                        ?: "No matching songs found across ${imported.totalTracks} tracks."
-                    onDone(PlaylistImportOutcome(message = emptyMsg))
-                    return@launch
-                }
-
-                var createdRemotePlaylist: Playlist? = null
-                if (imported.matchedSongs.isNotEmpty()) {
-                    onProgress(ImportProgress.Saving(imported.matchedSongs.size, imported.totalTracks))
-                    val saveRes = container.createPlaylistResult(imported.playlistName, imported.matchedSongs)
-                    saveRes.onSuccess { playlist ->
-                        createdRemotePlaylist = playlist
-                    }.onFailure { err ->
-                        if (fallbackTargets.isEmpty()) {
-                            onDone(PlaylistImportOutcome(message = err.message ?: "Couldn't save imported playlist."))
-                            return@launch
-                        }
-                    }
-                }
-
-                var ytDlpAddedCount = 0
-                var ytDlpFailedCount = 0
-                val targetPlaylistName = createdRemotePlaylist?.name ?: imported.playlistName
-                if (fallbackTargets.isNotEmpty()) {
-                    for ((idx, track) in fallbackTargets.withIndex()) {
-                        currentCoroutineContext().ensureActive()
-                        onProgress(
-                            ImportProgress.DownloadingFallback(
-                                completed = idx,
-                                total = fallbackTargets.size,
-                                currentTitle = track.title
-                            )
-                        )
-                        val savedSong = container.importFallbackTrack(track, targetPlaylistName)
-                        currentCoroutineContext().ensureActive()
-                        if (savedSong != null) {
-                            ytDlpAddedCount++
-                        } else {
-                            ytDlpFailedCount++
-                        }
-                    }
-                    onProgress(
-                        ImportProgress.DownloadingFallback(
-                            completed = fallbackTargets.size,
-                            total = fallbackTargets.size,
-                            currentTitle = ""
-                        )
-                    )
-                }
-
-                val finalPlaylist = container.playlists.value.firstOrNull {
-                    it.name.trim().equals(targetPlaylistName.trim(), ignoreCase = true)
-                } ?: createdRemotePlaylist
-
-                if (finalPlaylist == null) {
-                    val emptyMsg = imported.warning?.takeIf { it.isNotBlank() }
-                        ?: "Couldn't save imported songs."
-                    onDone(PlaylistImportOutcome(message = emptyMsg))
-                    return@launch
-                }
-
-                val totalSaved = finalPlaylist.songs.size
-                val remainingMissing = if (fallbackTargets.isNotEmpty()) ytDlpFailedCount else imported.unmatchedCount
-                val summary = buildString {
-                    append("Imported $totalSaved ${if (totalSaved == 1) "song" else "songs"} into \"${finalPlaylist.name}\"")
-                    if (ytDlpAddedCount > 0) {
-                        append(" (${imported.matchedSongs.size} Evi, $ytDlpAddedCount yt-dlp)")
-                    }
-                    if (remainingMissing > 0) {
-                        append(" · $remainingMissing unavailable")
-                    }
-                    append(".")
-                }
-                onDone(PlaylistImportOutcome(message = summary, playlist = finalPlaylist))
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (err: Throwable) {
-                onDone(PlaylistImportOutcome(message = err.message ?: "Import failed"))
-            }
-        }
+        container.startUrlPlaylistImport(url)
     }
 
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {

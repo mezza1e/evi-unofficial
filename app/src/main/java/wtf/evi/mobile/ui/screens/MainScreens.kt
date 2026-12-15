@@ -76,6 +76,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import wtf.evi.mobile.PlaylistImportUiState
 import wtf.evi.mobile.data.model.Album
 import wtf.evi.mobile.data.model.Artist
 import wtf.evi.mobile.data.model.FriendItem
@@ -1156,7 +1157,12 @@ fun LibraryScreen(
     onOpenPlaylist: (Playlist) -> Unit,
     onOpenArtist: (Artist) -> Unit,
     onCreatePlaylist: (String) -> Unit,
-    onImportPlaylistUrl: (String, (ImportProgress) -> Unit, (PlaylistImportOutcome) -> Unit) -> Unit,
+    importState: PlaylistImportUiState = PlaylistImportUiState(),
+    onStartUrlImport: (String) -> Unit = {},
+    onStartMp3Import: (List<Uri>, String) -> Unit = { _, _ -> },
+    onUpdateImportInputs: (String?, String?) -> Unit = { _, _ -> },
+    onClearImportFeedback: () -> Unit = {},
+    onImportPlaylistUrl: (String, (ImportProgress) -> Unit, (PlaylistImportOutcome) -> Unit) -> Unit = { _, _, _ -> },
     onImportMp3Files: (List<Uri>, String, (PlaylistImportOutcome) -> Unit) -> Unit = { _, _, _ -> },
     onCancelPlaylistImport: () -> Unit = {},
     onPlaySongs: (List<Song>, Int, Boolean) -> Unit,
@@ -1171,7 +1177,6 @@ fun LibraryScreen(
     var filterTab by remember { mutableIntStateOf(0) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var showImportDialog by remember { mutableStateOf(false) }
-    var importFeedback by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier
@@ -1216,6 +1221,71 @@ fun LibraryScreen(
                             selectedLabelColor = colors.accent
                         )
                     )
+                }
+            }
+        }
+
+        if (importState.isImporting || !importState.statusMessage.isNullOrBlank()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surfaceElevated)
+                    .clickable { showImportDialog = true }
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = importState.statusMessage ?: "Importing playlist...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.accent,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    if (importState.isImporting) {
+                        TextButton(
+                            onClick = onCancelPlaylistImport,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        ) { Text("Cancel") }
+                    } else {
+                        val ready = importState.completedPlaylist
+                        if (ready != null) {
+                            TextButton(
+                                onClick = {
+                                    onClearImportFeedback()
+                                    onOpenPlaylist(ready)
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            ) { Text("Open", color = colors.accent) }
+                        }
+                        IconButton(
+                            onClick = onClearImportFeedback,
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Dismiss import status", tint = colors.textMuted, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+                if (importState.isImporting) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    val frac = importState.progressFraction
+                    if (frac != null) {
+                        LinearProgressIndicator(
+                            progress = { frac },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = colors.accent,
+                            trackColor = colors.surface
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = colors.accent,
+                            trackColor = colors.surface
+                        )
+                    }
                 }
             }
         }
@@ -1593,36 +1663,20 @@ fun LibraryScreen(
     }
 
     if (showImportDialog) {
-        var url by remember { mutableStateOf("") }
-        var mp3PlaylistName by remember { mutableStateOf("Imported MP3s") }
-        var importing by remember { mutableStateOf(false) }
-        var importProgressFraction by remember { mutableStateOf<Float?>(null) }
-        var importedPlaylist by remember { mutableStateOf<Playlist?>(null) }
-
         val mp3PickerLauncher = rememberLauncherForActivityResult(
             contract = ActivityResultContracts.OpenMultipleDocuments()
         ) { selectedUris ->
             if (selectedUris.isNotEmpty()) {
-                importing = true
-                importedPlaylist = null
-                importProgressFraction = null
-                importFeedback = "Importing ${selectedUris.size} MP3 file(s)..."
-                onImportMp3Files(selectedUris, mp3PlaylistName) { outcome ->
-                    importing = false
-                    importProgressFraction = null
-                    importFeedback = outcome.message
-                    importedPlaylist = outcome.playlist
-                }
+                onStartMp3Import(selectedUris, importState.mp3PlaylistName)
             }
         }
 
         AlertDialog(
             onDismissRequest = {
-                if (!importing) {
-                    importFeedback = null
-                    importedPlaylist = null
-                    showImportDialog = false
+                if (!importState.isImporting) {
+                    onClearImportFeedback()
                 }
+                showImportDialog = false
             },
             containerColor = colors.surfaceElevated,
             title = { Text("Import playlist or MP3", color = colors.textPrimary) },
@@ -1635,12 +1689,9 @@ fun LibraryScreen(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedTextField(
-                        value = url,
-                        onValueChange = {
-                            url = it
-                            importedPlaylist = null
-                        },
-                        enabled = !importing,
+                        value = importState.urlInput,
+                        onValueChange = { onUpdateImportInputs(it, null) },
+                        enabled = !importState.isImporting,
                         placeholder = { Text("https://youtube.com/playlist?list=... or Spotify / SoundCloud") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -1655,16 +1706,16 @@ fun LibraryScreen(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedTextField(
-                        value = mp3PlaylistName,
-                        onValueChange = { mp3PlaylistName = it },
-                        enabled = !importing,
+                        value = importState.mp3PlaylistName,
+                        onValueChange = { onUpdateImportInputs(null, it) },
+                        enabled = !importState.isImporting,
                         label = { Text("Playlist name") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(
-                        enabled = !importing,
+                        enabled = !importState.isImporting,
                         onClick = {
                             mp3PickerLauncher.launch(arrayOf("audio/mpeg", "audio/mp3", "audio/*"))
                         },
@@ -1681,9 +1732,9 @@ fun LibraryScreen(
                         Text("Select MP3 files from device", color = colors.accent)
                     }
 
-                    if (importing) {
+                    if (importState.isImporting) {
                         Spacer(modifier = Modifier.height(10.dp))
-                        val progress = importProgressFraction
+                        val progress = importState.progressFraction
                         if (progress != null) {
                             LinearProgressIndicator(
                                 progress = { progress },
@@ -1699,96 +1750,40 @@ fun LibraryScreen(
                             )
                         }
                     }
-                    if (!importFeedback.isNullOrBlank()) {
+                    if (!importState.statusMessage.isNullOrBlank()) {
                         Spacer(modifier = Modifier.height(8.dp))
-                        Text(importFeedback.orEmpty(), color = colors.accent, style = MaterialTheme.typography.bodyMedium)
+                        Text(importState.statusMessage, color = colors.accent, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             },
             confirmButton = {
-                val readyPlaylist = importedPlaylist
-                if (!importing && readyPlaylist != null) {
+                val readyPlaylist = importState.completedPlaylist
+                if (!importState.isImporting && readyPlaylist != null) {
                     TextButton(
                         onClick = {
-                            importFeedback = null
-                            importedPlaylist = null
+                            onClearImportFeedback()
                             showImportDialog = false
                             onOpenPlaylist(readyPlaylist)
                         }
                     ) { Text("Open playlist", color = colors.accent) }
                 } else {
                     TextButton(
-                        enabled = !importing && url.isNotBlank(),
-                        onClick = {
-                            importing = true
-                            importedPlaylist = null
-                            importProgressFraction = null
-                            importFeedback = "Reading playlist..."
-                            onImportPlaylistUrl(
-                                url.trim(),
-                                { progress ->
-                                    when (progress) {
-                                        ImportProgress.Reading -> {
-                                            importProgressFraction = null
-                                            importFeedback = "Reading playlist..."
-                                        }
-                                        is ImportProgress.Matching -> {
-                                            importProgressFraction = if (progress.total > 0) {
-                                                (progress.completed.toFloat() / progress.total).coerceIn(0f, 1f)
-                                            } else null
-                                            importFeedback = "Matching songs (${progress.completed}/${progress.total})..."
-                                        }
-                                        is ImportProgress.Retrying -> {
-                                            importProgressFraction = if (progress.total > 0) {
-                                                (progress.completed.toFloat() / progress.total).coerceIn(0f, 1f)
-                                            } else null
-                                            importFeedback = "Verifying unmatched tracks (${progress.completed}/${progress.total})..."
-                                        }
-                                        is ImportProgress.DownloadingFallback -> {
-                                            importProgressFraction = if (progress.total > 0) {
-                                                (progress.completed.toFloat() / progress.total).coerceIn(0f, 1f)
-                                            } else null
-                                            val titleSuffix = progress.currentTitle.trim()
-                                                .takeIf { it.isNotBlank() }
-                                                ?.let { ": $it" }
-                                                .orEmpty()
-                                            importFeedback = "Fetching remaining via yt-dlp (${progress.completed}/${progress.total})$titleSuffix"
-                                        }
-                                        is ImportProgress.Saving -> {
-                                            importProgressFraction = 1f
-                                            importFeedback = "Saving ${progress.matched} songs..."
-                                        }
-                                    }
-                                },
-                                { outcome ->
-                                    importing = false
-                                    importProgressFraction = null
-                                    importFeedback = outcome.message
-                                    importedPlaylist = outcome.playlist
-                                    if (outcome.playlist != null && mp3PlaylistName == "Imported MP3s") {
-                                        mp3PlaylistName = outcome.playlist.name
-                                    }
-                                }
-                            )
-                        }
-                    ) { Text(if (importing) "Importing..." else "Import", color = colors.accent) }
+                        enabled = !importState.isImporting && importState.urlInput.isNotBlank(),
+                        onClick = { onStartUrlImport(importState.urlInput) }
+                    ) { Text(if (importState.isImporting) "Importing..." else "Import", color = colors.accent) }
                 }
             },
             dismissButton = {
                 TextButton(
                     onClick = {
-                        if (importing) {
+                        if (importState.isImporting) {
                             onCancelPlaylistImport()
-                            importing = false
-                            importProgressFraction = null
-                            importFeedback = "Import canceled."
                         } else {
-                            importFeedback = null
-                            importedPlaylist = null
+                            onClearImportFeedback()
                             showImportDialog = false
                         }
                     }
-                ) { Text(if (importing) "Cancel" else "Close") }
+                ) { Text(if (importState.isImporting) "Cancel" else "Close") }
             }
         )
     }

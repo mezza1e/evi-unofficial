@@ -11,9 +11,16 @@ import coil.decode.ImageDecoderDecoder
 import coil.decode.SvgDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -37,6 +44,8 @@ import wtf.evi.mobile.data.model.Playlist
 import wtf.evi.mobile.data.model.Song
 import wtf.evi.mobile.data.model.User
 import wtf.evi.mobile.data.network.EviApiClient
+import wtf.evi.mobile.data.network.ImportProgress
+import wtf.evi.mobile.data.network.PlaylistImportService
 import wtf.evi.mobile.data.network.SessionCookieJar
 import wtf.evi.mobile.data.network.YtDlpFallbackResolver
 import wtf.evi.mobile.data.store.DownloadStore
@@ -46,6 +55,16 @@ import wtf.evi.mobile.data.store.PlaybackStateStore
 import wtf.evi.mobile.data.store.SettingsStore
 import java.io.File
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+data class PlaylistImportUiState(
+    val isImporting: Boolean = false,
+    val urlInput: String = "",
+    val mp3PlaylistName: String = LocalTracksStore.DEFAULT_MP3_PLAYLIST_NAME,
+    val progressFraction: Float? = null,
+    val statusMessage: String? = null,
+    val completedPlaylist: Playlist? = null
+)
 
 class EviApplication : Application(), ImageLoaderFactory {
     lateinit var container: AppContainer
@@ -221,6 +240,267 @@ class AppContainer(context: Context) {
 
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
+
+    private val _playlistImportState = MutableStateFlow(PlaylistImportUiState())
+    val playlistImportState: StateFlow<PlaylistImportUiState> = _playlistImportState.asStateFlow()
+    private var activeImportJob: Job? = null
+
+    fun updateImportInputs(urlInput: String? = null, mp3PlaylistName: String? = null) {
+        val cur = _playlistImportState.value
+        _playlistImportState.value = cur.copy(
+            urlInput = urlInput ?: cur.urlInput,
+            mp3PlaylistName = mp3PlaylistName ?: cur.mp3PlaylistName,
+            completedPlaylist = if (urlInput != null) null else cur.completedPlaylist
+        )
+    }
+
+    fun clearPlaylistImportFeedback() {
+        val cur = _playlistImportState.value
+        if (cur.isImporting) return
+        _playlistImportState.value = cur.copy(
+            progressFraction = null,
+            statusMessage = null,
+            completedPlaylist = null
+        )
+    }
+
+    fun cancelPlaylistImport() {
+        activeImportJob?.cancel()
+        activeImportJob = null
+        ytDlpFallbackResolver.cancelActiveProcesses()
+        PlaylistImportService.stop(appContext)
+        _playlistImportState.value = _playlistImportState.value.copy(
+            isImporting = false,
+            progressFraction = null,
+            statusMessage = "Import canceled."
+        )
+    }
+
+    fun startUrlPlaylistImport(rawUrl: String) {
+        val trimmedUrl = rawUrl.trim()
+        if (trimmedUrl.isBlank()) return
+        activeImportJob?.cancel()
+        ytDlpFallbackResolver.cancelActiveProcesses()
+        _playlistImportState.value = _playlistImportState.value.copy(
+            isImporting = true,
+            urlInput = trimmedUrl,
+            progressFraction = null,
+            statusMessage = "Reading playlist...",
+            completedPlaylist = null
+        )
+        PlaylistImportService.start(appContext)
+
+        activeImportJob = appScope.launch {
+            try {
+                val imported = apiClient.importPlaylistFromUrl(
+                    rawUrl = trimmedUrl,
+                    onProgress = { progress ->
+                        when (progress) {
+                            ImportProgress.Reading -> {
+                                _playlistImportState.value = _playlistImportState.value.copy(
+                                    progressFraction = null,
+                                    statusMessage = "Reading playlist..."
+                                )
+                            }
+                            is ImportProgress.Matching -> {
+                                val frac = if (progress.total > 0) {
+                                    (progress.completed.toFloat() / progress.total).coerceIn(0f, 1f)
+                                } else null
+                                _playlistImportState.value = _playlistImportState.value.copy(
+                                    progressFraction = frac,
+                                    statusMessage = "Matching songs (${progress.completed}/${progress.total})..."
+                                )
+                            }
+                            is ImportProgress.Retrying -> {
+                                val frac = if (progress.total > 0) {
+                                    (progress.completed.toFloat() / progress.total).coerceIn(0f, 1f)
+                                } else null
+                                _playlistImportState.value = _playlistImportState.value.copy(
+                                    progressFraction = frac,
+                                    statusMessage = "Verifying unmatched tracks (${progress.completed}/${progress.total})..."
+                                )
+                            }
+                            is ImportProgress.DownloadingFallback -> {
+                                val frac = if (progress.total > 0) {
+                                    (progress.completed.toFloat() / progress.total).coerceIn(0f, 1f)
+                                } else null
+                                val suffix = progress.currentTitle.trim().takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
+                                _playlistImportState.value = _playlistImportState.value.copy(
+                                    progressFraction = frac,
+                                    statusMessage = "Fetching remaining via yt-dlp (${progress.completed}/${progress.total})$suffix"
+                                )
+                            }
+                            is ImportProgress.Saving -> {
+                                _playlistImportState.value = _playlistImportState.value.copy(
+                                    progressFraction = 1f,
+                                    statusMessage = "Saving ${progress.matched} songs..."
+                                )
+                            }
+                        }
+                    }
+                )
+
+                val fallbackTargets = imported.unmatchedTracks.filter {
+                    it.sourceUrl.isNotBlank() || it.title.isNotBlank()
+                }
+                if (imported.matchedSongs.isEmpty() && fallbackTargets.isEmpty()) {
+                    val emptyMsg = imported.warning?.takeIf { it.isNotBlank() }
+                        ?: "No matching songs found across ${imported.totalTracks} tracks."
+                    _playlistImportState.value = _playlistImportState.value.copy(
+                        isImporting = false,
+                        progressFraction = null,
+                        statusMessage = emptyMsg
+                    )
+                    return@launch
+                }
+
+                var createdRemotePlaylist: Playlist? = null
+                if (imported.matchedSongs.isNotEmpty()) {
+                    _playlistImportState.value = _playlistImportState.value.copy(
+                        progressFraction = 1f,
+                        statusMessage = "Saving ${imported.matchedSongs.size} songs..."
+                    )
+                    val saveRes = createPlaylistResult(imported.playlistName, imported.matchedSongs)
+                    saveRes.onSuccess { playlist ->
+                        createdRemotePlaylist = playlist
+                    }.onFailure { err ->
+                        if (fallbackTargets.isEmpty()) {
+                            _playlistImportState.value = _playlistImportState.value.copy(
+                                isImporting = false,
+                                progressFraction = null,
+                                statusMessage = err.message ?: "Couldn't save imported playlist."
+                            )
+                            return@launch
+                        }
+                    }
+                }
+
+                var ytDlpAddedCount = 0
+                var ytDlpFailedCount = 0
+                val targetPlaylistName = createdRemotePlaylist?.name ?: imported.playlistName
+                if (fallbackTargets.isNotEmpty()) {
+                    _playlistImportState.value = _playlistImportState.value.copy(
+                        progressFraction = 0f,
+                        statusMessage = "Fetching remaining via yt-dlp (0/${fallbackTargets.size}): ${fallbackTargets.first().title}"
+                    )
+                    ytDlpFallbackResolver.preWarm()
+
+                    val nextCursor = AtomicInteger(0)
+                    val finishedCount = AtomicInteger(0)
+                    val succeededCount = AtomicInteger(0)
+                    val failedCount = AtomicInteger(0)
+                    val workerCount = minOf(2, fallbackTargets.size)
+                    coroutineScope {
+                        (0 until workerCount).map {
+                            async {
+                                while (true) {
+                                    currentCoroutineContext().ensureActive()
+                                    val idx = nextCursor.getAndIncrement()
+                                    if (idx >= fallbackTargets.size) break
+                                    val track = fallbackTargets[idx]
+                                    val savedSong = importFallbackTrack(track, targetPlaylistName)
+                                    currentCoroutineContext().ensureActive()
+                                    if (savedSong != null) succeededCount.incrementAndGet() else failedCount.incrementAndGet()
+                                    val doneNow = finishedCount.incrementAndGet()
+                                    val nextPreview = if (doneNow < fallbackTargets.size) {
+                                        track.title.trim().takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
+                                    } else ""
+                                    _playlistImportState.value = _playlistImportState.value.copy(
+                                        progressFraction = (doneNow.toFloat() / fallbackTargets.size).coerceIn(0f, 1f),
+                                        statusMessage = "Fetching remaining via yt-dlp ($doneNow/${fallbackTargets.size})$nextPreview"
+                                    )
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                    ytDlpAddedCount = succeededCount.get()
+                    ytDlpFailedCount = failedCount.get()
+                }
+
+                val finalPlaylist = _playlists.value.firstOrNull {
+                    it.name.trim().equals(targetPlaylistName.trim(), ignoreCase = true)
+                } ?: createdRemotePlaylist
+
+                if (finalPlaylist == null) {
+                    val emptyMsg = imported.warning?.takeIf { it.isNotBlank() }
+                        ?: "Couldn't save imported songs."
+                    _playlistImportState.value = _playlistImportState.value.copy(
+                        isImporting = false,
+                        progressFraction = null,
+                        statusMessage = emptyMsg
+                    )
+                    return@launch
+                }
+
+                val totalSaved = finalPlaylist.songs.size
+                val remainingMissing = if (fallbackTargets.isNotEmpty()) ytDlpFailedCount else imported.unmatchedCount
+                val summary = buildString {
+                    append("Imported $totalSaved ${if (totalSaved == 1) "song" else "songs"} into \"${finalPlaylist.name}\"")
+                    if (ytDlpAddedCount > 0) {
+                        append(" (${imported.matchedSongs.size} Evi, $ytDlpAddedCount yt-dlp)")
+                    }
+                    if (remainingMissing > 0) {
+                        append(" · $remainingMissing unavailable")
+                    }
+                    append(".")
+                }
+                val nextMp3Name = if (_playlistImportState.value.mp3PlaylistName == LocalTracksStore.DEFAULT_MP3_PLAYLIST_NAME) {
+                    finalPlaylist.name
+                } else _playlistImportState.value.mp3PlaylistName
+                _playlistImportState.value = _playlistImportState.value.copy(
+                    isImporting = false,
+                    progressFraction = null,
+                    statusMessage = summary,
+                    completedPlaylist = finalPlaylist,
+                    mp3PlaylistName = nextMp3Name
+                )
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (err: Throwable) {
+                _playlistImportState.value = _playlistImportState.value.copy(
+                    isImporting = false,
+                    progressFraction = null,
+                    statusMessage = err.message ?: "Import failed"
+                )
+            } finally {
+                PlaylistImportService.stop(appContext)
+            }
+        }
+    }
+
+    fun startMp3Import(uris: List<android.net.Uri>, playlistName: String) {
+        if (uris.isEmpty()) return
+        activeImportJob?.cancel()
+        _playlistImportState.value = _playlistImportState.value.copy(
+            isImporting = true,
+            mp3PlaylistName = playlistName,
+            progressFraction = null,
+            statusMessage = "Importing ${uris.size} MP3 file(s)...",
+            completedPlaylist = null
+        )
+        activeImportJob = appScope.launch {
+            val result = importMp3Files(uris, playlistName)
+            result.onSuccess { outcome ->
+                val summary = if (outcome.skippedCount > 0) {
+                    "Imported ${outcome.importedCount} MP3 file(s) into \"${outcome.playlist.name}\" (${outcome.skippedCount} couldn't be read)."
+                } else {
+                    "Imported ${outcome.importedCount} MP3 ${if (outcome.importedCount == 1) "file" else "files"} into \"${outcome.playlist.name}\"."
+                }
+                _playlistImportState.value = _playlistImportState.value.copy(
+                    isImporting = false,
+                    progressFraction = null,
+                    statusMessage = summary,
+                    completedPlaylist = outcome.playlist
+                )
+            }.onFailure { err ->
+                _playlistImportState.value = _playlistImportState.value.copy(
+                    isImporting = false,
+                    progressFraction = null,
+                    statusMessage = err.message ?: "MP3 import failed"
+                )
+            }
+        }
+    }
 
     fun emitToast(message: String) {
         _toastEvents.tryEmit(message)

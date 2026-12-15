@@ -177,6 +177,7 @@ private fun EviRootApp(
     val friends by container.friends.collectAsState()
     val friendRequests by container.friendRequests.collectAsState()
     val sleepTimerRemainingMs by container.sleepTimerRemainingMs.collectAsState()
+    val playlistImportState by container.playlistImportState.collectAsState()
     val downloadedSongs by container.downloadStore.downloadedSongs.collectAsState()
     val downloadedSongIds by container.downloadStore.downloadedSongIds.collectAsState()
     val downloadProgress by container.downloadStore.downloadProgress.collectAsState()
@@ -641,9 +642,12 @@ private fun EviRootApp(
                             onOpenPlaylist = { pl -> backStack.add(DetailRoute.PlaylistRoute(pl.id)) },
                             onOpenArtist = { art -> backStack.add(DetailRoute.ArtistRoute(art.id, art.name)) },
                             onCreatePlaylist = { name -> scope.launch { container.createPlaylist(name) } },
-                            onImportPlaylistUrl = vm::importPlaylistUrl,
-                            onImportMp3Files = vm::importMp3Files,
-                            onCancelPlaylistImport = vm::cancelPlaylistImport,
+                            importState = playlistImportState,
+                            onStartUrlImport = container::startUrlPlaylistImport,
+                            onStartMp3Import = container::startMp3Import,
+                            onUpdateImportInputs = container::updateImportInputs,
+                            onClearImportFeedback = container::clearPlaylistImportFeedback,
+                            onCancelPlaylistImport = container::cancelPlaylistImport,
                             onPlaySongs = ::playWithAuthCheck,
                             onToggleLike = { container.toggleLike(it) },
                             onMoreSong = { songForOptions = it },
