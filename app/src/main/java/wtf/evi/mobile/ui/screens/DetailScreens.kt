@@ -736,7 +736,8 @@ fun SettingsScreen(
     onEqBandChange: (Int, Float) -> Unit = { _, _ -> },
     onBassBoostChange: (Float) -> Unit = {},
     onVirtualizerChange: (Float) -> Unit = {},
-    onResetEqToFlat: () -> Unit = {}
+    onResetEqToFlat: () -> Unit = {},
+    onLivePreviewEq: ((Boolean, List<Float>, Float, Float) -> Unit)? = null
 ) {
     val colors = LocalEviColors.current
     var showEqualizer by remember { mutableStateOf(false) }
@@ -962,7 +963,8 @@ fun SettingsScreen(
             onBandChange = onEqBandChange,
             onBassBoostChange = onBassBoostChange,
             onVirtualizerChange = onVirtualizerChange,
-            onResetToFlat = onResetEqToFlat
+            onResetToFlat = onResetEqToFlat,
+            onLivePreviewEq = onLivePreviewEq
         )
     }
 }

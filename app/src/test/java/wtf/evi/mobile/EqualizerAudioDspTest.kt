@@ -545,6 +545,19 @@ class EqualizerAudioDspTest {
             shadowOf(Looper.getMainLooper()).idle()
             assertTrue(ctx.container.equalizerProcessor.currentParams().isUnityBypass)
             assertNull(player.playerError)
+
+            // Verify lock-free live preview updates DSP immediately without mutating SettingsStore during drag
+            ctx.container.equalizerProcessor.updatePreview(
+                enabled = true,
+                bandWeights = listOf(1f, 0f, -0.5f, 0f, 0.5f),
+                bassBoostStrength = 0.7f,
+                virtualizerStrength = 0.4f
+            )
+            val previewParams = ctx.container.equalizerProcessor.currentParams()
+            assertTrue(previewParams.enabled)
+            assertEquals(12.0f, previewParams.bandGainsDb[0], 0.01f)
+            assertEquals(-6.0f, previewParams.bandGainsDb[2], 0.01f)
+            assertFalse("Live preview must not block/mutate persisted eqEnabled before drag finish", ctx.container.settingsStore.settings.value.eqEnabled)
         } finally {
             playbackController?.disconnect()
             ctrl.destroy()

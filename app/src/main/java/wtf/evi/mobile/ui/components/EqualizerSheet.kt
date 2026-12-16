@@ -1,6 +1,7 @@
 package wtf.evi.mobile.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -30,6 +31,13 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import wtf.evi.mobile.data.model.AppSettings
 import wtf.evi.mobile.data.model.EqPreset
 import wtf.evi.mobile.ui.theme.LocalEviColors
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val BAND_LABELS = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
@@ -54,9 +63,45 @@ fun EqualizerBottomSheet(
     onBandChange: (Int, Float) -> Unit,
     onBassBoostChange: (Float) -> Unit,
     onVirtualizerChange: (Float) -> Unit,
-    onResetToFlat: () -> Unit
+    onResetToFlat: () -> Unit,
+    onLivePreviewEq: ((Boolean, List<Float>, Float, Float) -> Unit)? = null
 ) {
     val colors = LocalEviColors.current
+
+    val initialBands = if (settings.eqPreset == EqPreset.CUSTOM) {
+        settings.customEqBands
+    } else {
+        settings.eqPreset.bandWeights
+    }
+    var localEnabled by remember { mutableStateOf(settings.eqEnabled) }
+    var localPreset by remember { mutableStateOf(settings.eqPreset) }
+    val localBands = remember {
+        mutableStateListOf<Float>().apply {
+            for (i in 0 until 5) add(initialBands.getOrElse(i) { 0f }.coerceIn(-1f, 1f))
+        }
+    }
+    var localBass by remember { mutableFloatStateOf(settings.bassBoostStrength.coerceIn(0f, 1f)) }
+    var localVirt by remember { mutableFloatStateOf(settings.virtualizerStrength.coerceIn(0f, 1f)) }
+    var draggingBandIdx by remember { mutableStateOf<Int?>(null) }
+    var draggingBass by remember { mutableStateOf(false) }
+    var draggingVirt by remember { mutableStateOf(false) }
+
+    LaunchedEffect(settings) {
+        if (draggingBandIdx == null && !draggingBass && !draggingVirt) {
+            localEnabled = settings.eqEnabled
+            localPreset = settings.eqPreset
+            val src = if (settings.eqPreset == EqPreset.CUSTOM) {
+                settings.customEqBands
+            } else {
+                settings.eqPreset.bandWeights
+            }
+            for (i in 0 until 5) {
+                localBands[i] = src.getOrElse(i) { 0f }.coerceIn(-1f, 1f)
+            }
+            localBass = settings.bassBoostStrength.coerceIn(0f, 1f)
+            localVirt = settings.virtualizerStrength.coerceIn(0f, 1f)
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -79,7 +124,7 @@ fun EqualizerBottomSheet(
                     Icon(
                         imageVector = Icons.Rounded.GraphicEq,
                         contentDescription = "Equalizer",
-                        tint = if (settings.eqEnabled) colors.accent else colors.textMuted
+                        tint = if (localEnabled) colors.accent else colors.textMuted
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Column {
@@ -90,23 +135,37 @@ fun EqualizerBottomSheet(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (settings.eqEnabled) "${settings.eqPreset.label} mode active" else "Equalizer bypassed",
+                            text = if (localEnabled) "${localPreset.label} mode active" else "Equalizer bypassed",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onResetToFlat, enabled = settings.eqEnabled) {
+                    IconButton(
+                        onClick = {
+                            localPreset = EqPreset.FLAT
+                            for (i in 0 until 5) localBands[i] = 0f
+                            localBass = 0f
+                            localVirt = 0f
+                            onLivePreviewEq?.invoke(localEnabled, listOf(0f, 0f, 0f, 0f, 0f), 0f, 0f)
+                            onResetToFlat()
+                        },
+                        enabled = localEnabled
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.RestartAlt,
                             contentDescription = "Reset to Flat",
-                            tint = if (settings.eqEnabled) colors.textSecondary else colors.textMuted
+                            tint = if (localEnabled) colors.textSecondary else colors.textMuted
                         )
                     }
                     Switch(
-                        checked = settings.eqEnabled,
-                        onCheckedChange = onToggleEq
+                        checked = localEnabled,
+                        onCheckedChange = { enabled ->
+                            localEnabled = enabled
+                            onLivePreviewEq?.invoke(enabled, localBands.toList(), localBass, localVirt)
+                            onToggleEq(enabled)
+                        }
                     )
                 }
             }
@@ -128,10 +187,20 @@ fun EqualizerBottomSheet(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 EqPreset.entries.forEach { preset ->
-                    val isSelected = settings.eqPreset == preset
+                    val isSelected = localPreset == preset
                     FilterChip(
                         selected = isSelected,
-                        onClick = { onSelectPreset(preset) },
+                        onClick = {
+                            localEnabled = true
+                            localPreset = preset
+                            if (preset != EqPreset.CUSTOM) {
+                                for (i in 0 until 5) {
+                                    localBands[i] = preset.bandWeights.getOrElse(i) { 0f }.coerceIn(-1f, 1f)
+                                }
+                            }
+                            onLivePreviewEq?.invoke(true, localBands.toList(), localBass, localVirt)
+                            onSelectPreset(preset)
+                        },
                         label = {
                             Text(
                                 text = preset.label,
@@ -156,12 +225,6 @@ fun EqualizerBottomSheet(
             )
             Spacer(modifier = Modifier.height(10.dp))
 
-            val currentBands = if (settings.eqPreset == EqPreset.CUSTOM) {
-                settings.customEqBands
-            } else {
-                settings.eqPreset.bandWeights
-            }
-
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -171,7 +234,7 @@ fun EqualizerBottomSheet(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 for (b in 0 until 5) {
-                    val weight = currentBands.getOrElse(b) { 0f }.coerceIn(-1f, 1f)
+                    val weight = localBands[b].coerceIn(-1f, 1f)
                     val dbValue = (weight * 12f).roundToInt()
                     val dbText = if (dbValue > 0) "+$dbValue dB" else "$dbValue dB"
 
@@ -186,7 +249,7 @@ fun EqualizerBottomSheet(
                                     text = BAND_LABELS[b],
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (settings.eqEnabled) colors.textPrimary else colors.textMuted
+                                    color = if (localEnabled) colors.textPrimary else colors.textMuted
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
@@ -199,14 +262,37 @@ fun EqualizerBottomSheet(
                                 text = dbText,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = if (dbValue != 0 && settings.eqEnabled) colors.accent else colors.textSecondary
+                                color = if (dbValue != 0 && localEnabled) colors.accent else colors.textSecondary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        localEnabled = true
+                                        localPreset = EqPreset.CUSTOM
+                                        localBands[b] = 0f
+                                        onLivePreviewEq?.invoke(true, localBands.toList(), localBass, localVirt)
+                                        onBandChange(b, 0f)
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
                         Slider(
                             value = (weight + 1f) / 2f,
                             onValueChange = { norm ->
-                                val newWeight = ((norm * 2f) - 1f).coerceIn(-1f, 1f)
-                                onBandChange(b, newWeight)
+                                draggingBandIdx = b
+                                val rawWeight = ((norm * 2f) - 1f).coerceIn(-1f, 1f)
+                                val snappedCenter = if (abs(rawWeight * 12f) < 0.42f) 0f else rawWeight
+                                localEnabled = true
+                                localPreset = EqPreset.CUSTOM
+                                localBands[b] = snappedCenter
+                                onLivePreviewEq?.invoke(true, localBands.toList(), localBass, localVirt)
+                            },
+                            onValueChangeFinished = {
+                                val snappedDb = (localBands[b] * 12f).roundToInt().coerceIn(-12, 12)
+                                val finalWeight = snappedDb / 12f
+                                localBands[b] = finalWeight
+                                draggingBandIdx = null
+                                onLivePreviewEq?.invoke(true, localBands.toList(), localBass, localVirt)
+                                onBandChange(b, finalWeight)
                             },
                             colors = SliderDefaults.colors(
                                 thumbColor = colors.accent,
@@ -246,18 +332,31 @@ fun EqualizerBottomSheet(
                             text = "Bass Boost",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (settings.eqEnabled) colors.textPrimary else colors.textMuted
+                            color = if (localEnabled) colors.textPrimary else colors.textMuted
                         )
                         Text(
-                            text = "${(settings.bassBoostStrength * 100).roundToInt()}%",
+                            text = "${(localBass * 100).roundToInt()}%",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
-                            color = if (settings.bassBoostStrength > 0f && settings.eqEnabled) colors.accent else colors.textSecondary
+                            color = if (localBass > 0f && localEnabled) colors.accent else colors.textSecondary
                         )
                     }
                     Slider(
-                        value = settings.bassBoostStrength,
-                        onValueChange = onBassBoostChange,
+                        value = localBass,
+                        onValueChange = { raw ->
+                            draggingBass = true
+                            val clamped = if (raw < 0.02f) 0f else raw.coerceIn(0f, 1f)
+                            localEnabled = true
+                            localBass = clamped
+                            onLivePreviewEq?.invoke(true, localBands.toList(), clamped, localVirt)
+                        },
+                        onValueChangeFinished = {
+                            val snapped = (localBass * 100f).roundToInt().coerceIn(0, 100) / 100f
+                            localBass = snapped
+                            draggingBass = false
+                            onLivePreviewEq?.invoke(true, localBands.toList(), snapped, localVirt)
+                            onBassBoostChange(snapped)
+                        },
                         colors = SliderDefaults.colors(
                             thumbColor = colors.accent,
                             activeTrackColor = colors.accent,
@@ -276,18 +375,31 @@ fun EqualizerBottomSheet(
                             text = "Surround Virtualizer",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (settings.eqEnabled) colors.textPrimary else colors.textMuted
+                            color = if (localEnabled) colors.textPrimary else colors.textMuted
                         )
                         Text(
-                            text = "${(settings.virtualizerStrength * 100).roundToInt()}%",
+                            text = "${(localVirt * 100).roundToInt()}%",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
-                            color = if (settings.virtualizerStrength > 0f && settings.eqEnabled) colors.accent else colors.textSecondary
+                            color = if (localVirt > 0f && localEnabled) colors.accent else colors.textSecondary
                         )
                     }
                     Slider(
-                        value = settings.virtualizerStrength,
-                        onValueChange = onVirtualizerChange,
+                        value = localVirt,
+                        onValueChange = { raw ->
+                            draggingVirt = true
+                            val clamped = if (raw < 0.02f) 0f else raw.coerceIn(0f, 1f)
+                            localEnabled = true
+                            localVirt = clamped
+                            onLivePreviewEq?.invoke(true, localBands.toList(), localBass, clamped)
+                        },
+                        onValueChangeFinished = {
+                            val snapped = (localVirt * 100f).roundToInt().coerceIn(0, 100) / 100f
+                            localVirt = snapped
+                            draggingVirt = false
+                            onLivePreviewEq?.invoke(true, localBands.toList(), localBass, snapped)
+                            onVirtualizerChange(snapped)
+                        },
                         colors = SliderDefaults.colors(
                             thumbColor = colors.accent,
                             activeTrackColor = colors.accent,

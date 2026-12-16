@@ -122,15 +122,30 @@ class EviEqualizerAudioProcessor : BaseAudioProcessor() {
         } else {
             settings.eqPreset.bandWeights
         }
+        updatePreview(
+            enabled = settings.eqEnabled,
+            bandWeights = weights,
+            bassBoostStrength = settings.bassBoostStrength,
+            virtualizerStrength = settings.virtualizerStrength
+        )
+    }
+
+    /** Updates DSP target parameters lock-free in memory for zero-jank live slider dragging. */
+    fun updatePreview(
+        enabled: Boolean,
+        bandWeights: List<Float>,
+        bassBoostStrength: Float,
+        virtualizerStrength: Float
+    ) {
         val gainsDb = FloatArray(BAND_COUNT) { idx ->
-            weights.getOrElse(idx) { 0f }.coerceIn(-1f, 1f) * MAX_BAND_DB
+            bandWeights.getOrElse(idx) { 0f }.coerceIn(-1f, 1f) * MAX_BAND_DB
         }
         targetParams.set(
             EqualizerParams(
-                enabled = settings.eqEnabled,
+                enabled = enabled,
                 bandGainsDb = gainsDb,
-                bassBoostStrength = settings.bassBoostStrength.coerceIn(0f, 1f),
-                virtualizerStrength = settings.virtualizerStrength.coerceIn(0f, 1f)
+                bassBoostStrength = bassBoostStrength.coerceIn(0f, 1f),
+                virtualizerStrength = virtualizerStrength.coerceIn(0f, 1f)
             )
         )
     }

@@ -620,7 +620,8 @@ private fun EviRootApp(
                                 onEqBandChange = container.settingsStore::setEqBand,
                                 onBassBoostChange = container.settingsStore::setBassBoostStrength,
                                 onVirtualizerChange = container.settingsStore::setVirtualizerStrength,
-                                onResetEqToFlat = container.settingsStore::resetEqualizer
+                                onResetEqToFlat = container.settingsStore::resetEqualizer,
+                                onLivePreviewEq = container.equalizerProcessor::updatePreview
                             )
                         }
                     }
@@ -791,6 +792,7 @@ private fun EviRootApp(
                 onBassBoostChange = container.settingsStore::setBassBoostStrength,
                 onVirtualizerChange = container.settingsStore::setVirtualizerStrength,
                 onResetEqToFlat = container.settingsStore::resetEqualizer,
+                onLivePreviewEq = container.equalizerProcessor::updatePreview,
                 startWithLyrics = openWithLyrics,
                 onDismiss = {
                     showNowPlaying = false

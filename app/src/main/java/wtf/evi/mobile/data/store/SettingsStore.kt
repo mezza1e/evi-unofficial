@@ -33,8 +33,8 @@ class SettingsStore(context: Context) {
 
     private fun update(transform: (AppSettings) -> AppSettings) {
         val next = transform(_settings.value)
-        _settings.value = next
         onSettingsUpdated?.invoke(next)
+        _settings.value = next
         prefs.edit().putString(KEY_SETTINGS, json.encodeToString(next)).apply()
     }
 

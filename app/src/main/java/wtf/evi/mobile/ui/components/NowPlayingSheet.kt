@@ -146,6 +146,7 @@ fun NowPlayingDialog(
     onBassBoostChange: (Float) -> Unit = {},
     onVirtualizerChange: (Float) -> Unit = {},
     onResetEqToFlat: () -> Unit = {},
+    onLivePreviewEq: ((Boolean, List<Float>, Float, Float) -> Unit)? = null,
     startWithLyrics: Boolean = false
 ) {
     val song = playbackState.currentSong ?: return
@@ -638,7 +639,8 @@ fun NowPlayingDialog(
             onBandChange = onEqBandChange,
             onBassBoostChange = onBassBoostChange,
             onVirtualizerChange = onVirtualizerChange,
-            onResetToFlat = onResetEqToFlat
+            onResetToFlat = onResetEqToFlat,
+            onLivePreviewEq = onLivePreviewEq
         )
     }
 }

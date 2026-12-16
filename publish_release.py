@@ -7,9 +7,9 @@ import sys
 
 owner = "mezza1e"
 repo = "evi-unofficial"
-tag_name = "v1.0.23"
-release_title = "Evi Unofficial v1.0.23"
-apk_name = "Evi-Unofficial-1.0.23.apk"
+tag_name = "v1.0.24"
+release_title = "Evi Unofficial v1.0.24"
+apk_name = "Evi-Unofficial-1.0.24.apk"
 apk_path = os.path.join(os.path.dirname(__file__), apk_name)
 
 if not os.path.exists(apk_path):
@@ -47,18 +47,20 @@ headers = {
 }
 
 # 3. Prepare Release Description
-release_body = f"""## 🎵 Evi Unofficial v1.0.23
+release_body = f"""## 🎵 Evi Unofficial v1.0.24
 
-Equalizer DSP & audibility upgrade on top of v1.0.22.
+Equalizer slider responsiveness & audio latency optimization release.
 
 ### ✨ What's New & Fixed:
-- 🎚️ **Stronger, Audible 5-Band Shelving & Wide-Q Equalizer (`EviEqualizerAudioProcessor.kt`, `EqualizerSheet.kt`, `SettingsStore.kt`)**:
-  - Upgraded the `60 Hz` band to a **135 Hz Low-Shelf** (`±12 dB`) and the `14 kHz` band to a **6.0 kHz High-Shelf** (`±12 dB`) so bass punch and treble air changes are unmistakably audible on phone speakers, Bluetooth codecs, and headphones alike.
-  - Widened inner bands (`240 Hz`, `920 Hz`, `3.3 kHz`) from `Q = 1.2` to musical `Q = 0.72` so there are no dead spectral gaps, boosted `Bass Boost` (`135 Hz` low-shelf up to `+12 dB`), strengthened `Surround Virtualizer` M/S stereo width (`2.45x` side gain), and wired **synchronous** `SettingsStore` updates straight into `EviEqualizerAudioProcessor` with zero coroutine scheduling lag.
-  - Updated Equalizer slider dB readouts (`±12 dB`) to match the DSP stage gain cleanly.
+- ⚡ **Low-Latency AudioTrack Buffering (`EviPlaybackService.kt`)**:
+  - Tuned Media3 `DefaultAudioTrackBufferSizeProvider` (`min=100 ms`, `max=220 ms`, `2x` HAL multiplier vs default `250–750 ms` / `4x`), cutting preset & slider audible latency by ~3x while keeping playback glitch-free.
+  - Updated `SettingsStore` to propagate preset updates to `EviEqualizerAudioProcessor` before disk serialization.
+- 🎚️ **Zero-Lag Local Slider Dragging & Accurate Snaps (`EqualizerSheet.kt`, `EviEqualizerAudioProcessor.kt`)**:
+  - Moved live slider tracking to local sheet state + lock-free `updatePreview(...)` during drags so moving sliders no longer serializes JSON or recomposes the entire app tree per frame.
+  - Added smooth center magnetic `0 dB` snap while dragging, crisp integer `dB` / `%` snap + single disk commit on release (`onValueChangeFinished`), and tap-on-`dB`-label to reset an individual band to `0 dB`.
 
 ### 🔒 Verification:
-- Verified via `./gradlew.bat testDebugUnitTest --rerun-tasks assembleRelease` (`EqualizerAudioDspTest.kt` + end-to-end `EviPlaybackService` real PCM delta checks) and live playback DSP telemetry on `JayDroid_API35`.
+- Verified via `./gradlew.bat testDebugUnitTest --rerun-tasks assembleRelease` and live UI + `EviEQ` audio telemetry on `JayDroid_API35`.
 - **File**: `{apk_name}`
 - **SHA-256 Checksum**:
   `{sha256_hash}`
