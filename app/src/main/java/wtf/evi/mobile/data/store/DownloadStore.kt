@@ -36,11 +36,21 @@ class DownloadStore(context: Context) {
     private fun loadSongs(): List<Song> {
         val raw = prefs.getString(KEY_DOWNLOADED_SONGS, null) ?: return emptyList()
         val list = runCatching { json.decodeFromString<List<Song>>(raw) }.getOrDefault(emptyList())
-        // Verify files actually exist on disk
+        // Verify files actually exist on disk (either offline_music cache or local file:// track)
         return list.filter { song ->
             val audioFile = getDownloadedAudioFile(song.id)
-            audioFile != null && audioFile.exists() && audioFile.length() > 0L
+            (audioFile != null && audioFile.exists() && audioFile.length() > 0L) ||
+                resolveExistingLocalFile(song) != null
         }
+    }
+
+    internal fun resolveExistingLocalFile(song: Song): File? {
+        if (song.url.startsWith("file://")) {
+            val rawPath = song.url.removePrefix("file://")
+            val localFile = File(rawPath)
+            if (localFile.exists() && localFile.length() > 0L) return localFile
+        }
+        return null
     }
 
     @Synchronized
@@ -53,7 +63,9 @@ class DownloadStore(context: Context) {
     fun isDownloaded(songId: String): Boolean {
         if (songId.isBlank()) return false
         val file = getDownloadedAudioFile(songId)
-        return file != null && file.exists() && file.length() > 0L
+        if (file != null && file.exists() && file.length() > 0L) return true
+        val tracked = _downloadedSongs.value.firstOrNull { it.id == songId } ?: return false
+        return resolveExistingLocalFile(tracked) != null
     }
 
     fun getDownloadedAudioFile(songId: String): File? {
@@ -88,6 +100,19 @@ class DownloadStore(context: Context) {
         current.add(0, song)
         persistSongs(current)
         updateProgress(song.id, null)
+    }
+
+    @Synchronized
+    fun addDownloadedSongs(songs: List<Song>) {
+        if (songs.isEmpty()) return
+        val current = _downloadedSongs.value.toMutableList()
+        val existingIds = current.mapTo(HashSet(current.size)) { it.id }
+        val additions = songs.filter { it.id.isNotBlank() && existingIds.add(it.id) }
+        if (additions.isNotEmpty()) {
+            current.addAll(additions)
+            persistSongs(current)
+        }
+        songs.forEach { updateProgress(it.id, null) }
     }
 
     @Synchronized

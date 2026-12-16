@@ -7,9 +7,9 @@ import sys
 
 owner = "mezza1e"
 repo = "evi-unofficial"
-tag_name = "v1.0.24"
-release_title = "Evi Unofficial v1.0.24"
-apk_name = "Evi-Unofficial-1.0.24.apk"
+tag_name = "v1.0.25"
+release_title = "Evi Unofficial v1.0.25"
+apk_name = "Evi-Unofficial-1.0.25.apk"
 apk_path = os.path.join(os.path.dirname(__file__), apk_name)
 
 if not os.path.exists(apk_path):
@@ -47,20 +47,18 @@ headers = {
 }
 
 # 3. Prepare Release Description
-release_body = f"""## 🎵 Evi Unofficial v1.0.24
+release_body = f"""## 🎵 Evi Unofficial v1.0.25
 
-Equalizer slider responsiveness & audio latency optimization release.
+Fixes Downloaded Songs count missing `yt-dlp` / unmatched playlist tracks.
 
 ### ✨ What's New & Fixed:
-- ⚡ **Low-Latency AudioTrack Buffering (`EviPlaybackService.kt`)**:
-  - Tuned Media3 `DefaultAudioTrackBufferSizeProvider` (`min=100 ms`, `max=220 ms`, `2x` HAL multiplier vs default `250–750 ms` / `4x`), cutting preset & slider audible latency by ~3x while keeping playback glitch-free.
-  - Updated `SettingsStore` to propagate preset updates to `EviEqualizerAudioProcessor` before disk serialization.
-- 🎚️ **Zero-Lag Local Slider Dragging & Accurate Snaps (`EqualizerSheet.kt`, `EviEqualizerAudioProcessor.kt`)**:
-  - Moved live slider tracking to local sheet state + lock-free `updatePreview(...)` during drags so moving sliders no longer serializes JSON or recomposes the entire app tree per frame.
-  - Added smooth center magnetic `0 dB` snap while dragging, crisp integer `dB` / `%` snap + single disk commit on release (`onValueChangeFinished`), and tap-on-`dB`-label to reset an individual band to `0 dB`.
+- 📥 **Complete Downloaded Songs List (`DownloadStore.kt`, `DownloadManager.kt`, `EviApplication.kt`)**:
+  - Previously, **Downloaded Songs** only showed matched Evi catalog tracks downloaded to `offline_music/`, skipping local/`yt-dlp` fallback songs from imported YouTube/SoundCloud/Spotify playlists (`44` out of `73` in a mixed playlist).
+  - Updated `DownloadStore` & `DownloadManager` to track both downloaded Evi tracks and offline `file://` / `yt-dlp` fallback tracks on disk (without deleting `imported_mp3s` playlist files when clearing offline downloads).
+  - Added automatic startup/library reconciliation (`reconcileDownloadedLocalSongs`) so already-downloaded mixed playlists immediately display all offline songs (both Evi-matched and `yt-dlp`-downloaded) in **Downloaded Songs**.
 
 ### 🔒 Verification:
-- Verified via `./gradlew.bat testDebugUnitTest --rerun-tasks assembleRelease` and live UI + `EviEQ` audio telemetry on `JayDroid_API35`.
+- Verified via `./gradlew.bat testDebugUnitTest --rerun-tasks assembleRelease` (`LocalTracksStoreTest` + full suite).
 - **File**: `{apk_name}`
 - **SHA-256 Checksum**:
   `{sha256_hash}`

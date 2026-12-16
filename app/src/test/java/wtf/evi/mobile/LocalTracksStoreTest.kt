@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -189,16 +190,26 @@ class LocalTracksStoreTest {
         try {
             val baseUrl = server.url("/").toString().trimEnd('/')
             val manager = DownloadManager(context, OkHttpClient(), dlStore)
-            val localYtTrack = Song(
+            val missingLocalTrack = Song(
+                id = "${LocalTracksStore.LOCAL_SONG_PREFIX}missing",
+                title = "Missing File Track",
+                artist = "JustWarrenPeace",
+                url = "file:///data/user/0/wtf.evi.mobile/files/imported_mp3s/missing.m4a"
+            )
+            val realLocalFile = File(context.filesDir, "imported_mp3s/local_mp3_abc123.m4a").apply {
+                parentFile?.mkdirs()
+                writeBytes(ByteArray(2048) { 0x55 })
+            }
+            val existingLocalYtTrack = Song(
                 id = "${LocalTracksStore.LOCAL_SONG_PREFIX}abc123",
                 title = "YouTube Fallback Track",
                 artist = "JustWarrenPeace",
-                url = "file:///data/user/0/wtf.evi.mobile/files/imported_mp3s/local_mp3_abc123.m4a"
+                url = "file://${realLocalFile.absolutePath}"
             )
             val remoteOk = Song(id = "ok1", title = "Evi Track", artist = "JWP", url = "$baseUrl/stream/ok1")
             val remoteFail = Song(id = "fail1", title = "Broken Track", artist = "JWP", url = "$baseUrl/stream/fail1")
 
-            manager.downloadSongs(listOf(localYtTrack, remoteOk, remoteFail), AudioQuality.HIGH)
+            manager.downloadSongs(listOf(missingLocalTrack, existingLocalYtTrack, remoteOk, remoteFail), AudioQuality.HIGH)
 
             val deadline = System.currentTimeMillis() + 5_000L
             while (System.currentTimeMillis() < deadline) {
@@ -206,11 +217,20 @@ class LocalTracksStoreTest {
                 Thread.sleep(25)
             }
             assertTrue("Remote Evi track should download", dlStore.isDownloaded("ok1"))
+            assertTrue("Existing local/yt-dlp playlist track should be included in Downloaded Songs", dlStore.isDownloaded(existingLocalYtTrack.id))
+            assertFalse("Missing local file must not appear in Downloaded Songs", dlStore.isDownloaded(missingLocalTrack.id))
             assertTrue(
                 "Failed or skipped tracks must not remain in downloadProgress: ${dlStore.downloadProgress.value}",
                 dlStore.downloadProgress.value.isEmpty()
             )
-            assertTrue("Local file:// track must not create redundant offline cache entry", !dlStore.isDownloaded(localYtTrack.id))
+
+            // Reload DownloadStore across app restart: both Evi & local/yt-dlp tracks persist in Downloaded Songs
+            val reloadedDlStore = DownloadStore(context)
+            assertEquals(setOf("ok1", existingLocalYtTrack.id), reloadedDlStore.downloadedSongIds.value)
+
+            // Clearing DownloadStore must not delete the playlist's imported_mp3s file
+            reloadedDlStore.removeAllDownloads()
+            assertTrue("imported_mp3s file must stay intact on playlist when downloads cleared", realLocalFile.exists())
         } finally {
             dlStore.removeAllDownloads()
             server.shutdown()

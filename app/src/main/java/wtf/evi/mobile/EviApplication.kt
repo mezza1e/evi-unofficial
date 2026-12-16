@@ -633,8 +633,36 @@ class AppContainer(context: Context) {
 
     private fun publishLibraryState() {
         synchronized(libraryPublishLock) {
-            _playlists.value = LocalTracksStore.mergePlaylists(localTracksStore.localPlaylists, remotePlaylists)
+            val mergedPlaylists = LocalTracksStore.mergePlaylists(localTracksStore.localPlaylists, remotePlaylists)
+            _playlists.value = mergedPlaylists
             _history.value = LocalTracksStore.mergeHistoryEntries(remoteHistory, localTracksStore.localHistory)
+            reconcileDownloadedLocalSongs(mergedPlaylists)
+        }
+    }
+
+    /**
+     * Ensures already-downloaded playlists containing both matched Evi songs and local/yt-dlp
+     * fallback songs register all of those offline-ready local tracks inside [downloadStore].
+     */
+    private fun reconcileDownloadedLocalSongs(mergedPlaylists: List<Playlist>) {
+        val downloadedIds = downloadStore.downloadedSongIds.value
+        val toRegister = mutableListOf<Song>()
+        for (playlist in mergedPlaylists) {
+            val hasDownloadedRemote = playlist.songs.any { song ->
+                !LocalTracksStore.isLocalSong(song) && downloadedIds.contains(song.id)
+            }
+            if (!hasDownloadedRemote) continue
+            for (song in playlist.songs) {
+                if ((LocalTracksStore.isLocalSong(song) || song.url.startsWith("file://")) &&
+                    !downloadedIds.contains(song.id) &&
+                    downloadStore.resolveExistingLocalFile(song) != null
+                ) {
+                    toRegister += song
+                }
+            }
+        }
+        if (toRegister.isNotEmpty()) {
+            downloadStore.addDownloadedSongs(toRegister)
         }
     }
 
@@ -671,7 +699,8 @@ class AppContainer(context: Context) {
                 durationSecInput = if (track.duration > 0.0) track.duration else downloaded.durationSec,
                 coverBytes = downloaded.coverBytes,
                 playlistNameInput = playlistName
-            )?.also {
+            )?.also { importedSong ->
+                downloadStore.addDownloadedSong(importedSong)
                 publishLibraryState()
             }
         } finally {

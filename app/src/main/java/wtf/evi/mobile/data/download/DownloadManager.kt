@@ -31,6 +31,9 @@ class DownloadManager(
 
     fun downloadSong(song: Song, quality: AudioQuality = AudioQuality.HIGH) {
         if (LocalTracksStore.isLocalSong(song) || song.url.startsWith("file://")) {
+            if (downloadStore.resolveExistingLocalFile(song) != null && !downloadStore.isDownloaded(song.id)) {
+                downloadStore.addDownloadedSong(song)
+            }
             downloadStore.updateProgress(song.id, null)
             return
         }
@@ -51,8 +54,18 @@ class DownloadManager(
     }
 
     fun downloadSongs(songs: List<Song>, quality: AudioQuality = AudioQuality.HIGH) {
+        val localReady = songs.filter { song ->
+            (LocalTracksStore.isLocalSong(song) || song.url.startsWith("file://")) &&
+                downloadStore.resolveExistingLocalFile(song) != null &&
+                !downloadStore.isDownloaded(song.id)
+        }
+        if (localReady.isNotEmpty()) {
+            downloadStore.addDownloadedSongs(localReady)
+        }
         songs.forEach { song ->
-            downloadSong(song, quality)
+            if (!LocalTracksStore.isLocalSong(song) && !song.url.startsWith("file://")) {
+                downloadSong(song, quality)
+            }
         }
     }
 
